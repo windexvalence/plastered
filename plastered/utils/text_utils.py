@@ -4,7 +4,9 @@ Text normalization and title-similarity helpers, shared by the client-side match
 
 RED's search offers no fuzzy matching or similar-word options, so instead of relying on the browse endpoint's exact
 `groupname` param, the searcher fetches an artist's full release-group listing (`RedAPIClient.get_artist_release_groups`)
-and scores the wanted release title against the group names with `title_match_score`.
+and scores the wanted release title against the group names with `title_match_score`. Only an ad-hoc album search
+without an artist uses the `groupname` search (`RedAPIClient.browse_release_groups`); its results are scored the same
+way, so the fuzzy tiers can narrow them but never widen them.
 """
 
 from __future__ import annotations

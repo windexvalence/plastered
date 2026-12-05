@@ -15,7 +15,7 @@ from plastered.api.api_models import AdhocSearchRequest
 from plastered.config.app_settings import RedSearchOverrides
 from plastered.db.db_models import AdhocRequest, SearchRecord, Status
 from plastered.models.adhoc_search_models import AdhocSearch
-from plastered.models.types import EntityType
+from plastered.models.types import EntityType, RedReleaseType
 from plastered.release_search.release_searcher import ReleaseSearcher
 
 
@@ -51,16 +51,56 @@ def test_build_adhoc_request_from_form_parses_max_size() -> None:
     assert req.overrides is not None and req.overrides.max_size_gb == 12.5
 
 
-def test_build_adhoc_request_from_form_invalid_raises_422() -> None:
+def test_build_adhoc_request_from_form_blank_artist_becomes_none() -> None:
+    req = build_adhoc_request_from_form(artist="  ", release="Pulp Fiction", release_type="3")
+    assert req.search.artist is None
+    assert req.search.release_type == RedReleaseType.SOUNDTRACK
+
+
+@pytest.mark.parametrize(
+    "form_kwargs, expected_detail",
+    [
+        pytest.param(
+            {"artist": "Some Artist"},
+            "An ad-hoc search requires at least one of 'release' (album name) or 'track'.",
+            id="neither-release-nor-track",
+        ),
+        pytest.param(
+            {"artist": "", "release": "Pulp Fiction"},
+            "An album search without an 'artist' requires a 'release_type' (e.g. soundtrack or compilation).",
+            id="no-artist-no-release-type",
+        ),
+        pytest.param(
+            {"track": "Misirlou", "release_type": "3"},
+            "A track search requires an 'artist'.",
+            id="track-without-artist",
+        ),
+        pytest.param(
+            {"artist": "Some Artist", "release": "Some Album", "release_year": "abc"},
+            "release_year: Input should be a valid integer, unable to parse string as an integer",
+            id="invalid-release-year",
+        ),
+        pytest.param(
+            {"artist": "Some Artist", "release": "Some Album", "max_size_gb": "abc"},
+            "could not convert string to float: 'abc'",
+            id="invalid-max-size",
+        ),
+    ],
+)
+def test_build_adhoc_request_from_form_invalid_raises_422(form_kwargs: dict[str, str], expected_detail: str) -> None:
     with pytest.raises(HTTPException) as exc_info:
-        build_adhoc_request_from_form(artist="Some Artist")  # neither release nor track
+        build_adhoc_request_from_form(**form_kwargs)
     assert exc_info.value.status_code == 422
+    # Only the readable messages: no pydantic input dumps or doc links.
+    assert exc_info.value.detail == expected_detail
 
 
-def _add_record(session: Session, is_manual: bool, entity_type: EntityType = EntityType.ALBUM) -> int:
+def _add_record(
+    session: Session, is_manual: bool, entity_type: EntityType = EntityType.ALBUM, artist: str = "Some Artist"
+) -> int:
     record = SearchRecord(
         is_manual=is_manual,
-        artist="Some Artist",
+        artist=artist,
         entity="Some Entity",
         entity_type=entity_type,
         submit_timestamp=1,
@@ -88,6 +128,64 @@ def test_schedule_adhoc_search_stores_request(mock_session: Session) -> None:
     stored = mock_session.exec(select(AdhocRequest).where(AdhocRequest.search_id == search_id)).one()
     assert AdhocSearchRequest.model_validate_json(stored.request_json) == req
     assert load_adhoc_request(session=mock_session, search_id=search_id) == req
+
+
+def test_schedule_adhoc_search_without_artist(mock_session: Session) -> None:
+    """The NOT NULL `artist` column stores an artist-less search as the empty string; the stored request keeps `None`."""
+    req = AdhocSearchRequest(
+        search=AdhocSearch(release="Pulp Fiction", release_type=RedReleaseType.SOUNDTRACK, submit_timestamp=1)
+    )
+    search_id = schedule_adhoc_search(
+        session=mock_session,
+        background_tasks=MagicMock(spec=BackgroundTasks),
+        release_searcher=MagicMock(spec=ReleaseSearcher),
+        req=req,
+    )
+    stored = mock_session.exec(select(SearchRecord).where(SearchRecord.id == search_id)).one()
+    assert (stored.artist, stored.entity) == ("", "Pulp Fiction")
+    loaded = load_adhoc_request(session=mock_session, search_id=search_id)
+    assert loaded == req and loaded.search.artist is None
+
+
+def test_retry_adhoc_search_resubmits_stored_artistless_request(mock_session: Session) -> None:
+    req = AdhocSearchRequest(
+        search=AdhocSearch(release="Pulp Fiction", release_type=RedReleaseType.SOUNDTRACK, submit_timestamp=1)
+    )
+    original_id = schedule_adhoc_search(
+        session=mock_session,
+        background_tasks=MagicMock(spec=BackgroundTasks),
+        release_searcher=MagicMock(spec=ReleaseSearcher),
+        req=req,
+    )
+    background_tasks = MagicMock(spec=BackgroundTasks)
+    retry_adhoc_search(
+        session=mock_session,
+        background_tasks=background_tasks,
+        release_searcher=MagicMock(spec=ReleaseSearcher),
+        search_id=original_id,
+    )
+    retried_search: AdhocSearch = background_tasks.add_task.call_args.kwargs["adhoc_search"]
+    assert (retried_search.artist, retried_search.release, retried_search.release_type) == (
+        None,
+        "Pulp Fiction",
+        RedReleaseType.SOUNDTRACK,
+    )
+
+
+def test_retry_adhoc_search_artistless_record_without_stored_request_raises_422(mock_session: Session) -> None:
+    """Without its stored request an artist-less search cannot be rebuilt: the record lacks its release type."""
+    search_id = _add_record(mock_session, is_manual=True, artist="")
+    background_tasks = MagicMock(spec=BackgroundTasks)
+    with pytest.raises(HTTPException) as exc_info:
+        retry_adhoc_search(
+            session=mock_session,
+            background_tasks=background_tasks,
+            release_searcher=MagicMock(spec=ReleaseSearcher),
+            search_id=search_id,
+        )
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.detail.startswith(f"Ad-hoc search id={search_id} cannot be retried: ")
+    background_tasks.add_task.assert_not_called()
 
 
 def test_load_adhoc_request_missing_returns_none(mock_session: Session) -> None:

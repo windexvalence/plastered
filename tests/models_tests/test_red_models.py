@@ -277,6 +277,61 @@ def test_release_entry_from_artist_torrent_group_unknown_release_type(mock_red_a
     assert actual.release_type == RedReleaseType.UNKNOWN
 
 
+def test_release_entry_from_browse_group_json_blob(mock_red_browse_response: dict[str, Any]) -> None:
+    mock_json = mock_red_browse_response["response"]["results"][0]
+    actual = ReleaseEntry.from_browse_group_json_blob(json_blob=mock_json)
+    assert actual.group_id == 72061
+    assert actual.group_name == "Pulp Fiction: Music From the Motion Picture"
+    assert actual.group_year == 1994
+    # The browse endpoint names the release type rather than giving its id.
+    assert actual.release_type == RedReleaseType.SOUNDTRACK
+    assert actual.record_labels == frozenset()
+    # Per-torrent remaster catalogue numbers are gathered and unescaped (empty strings dropped).
+    assert actual.catalogue_numbers == frozenset({"MCAD-11103", "B0020&1"})
+    # The AAC torrent is skipped; the rest are ordered best-seeded-first and keyed by `torrentId`.
+    assert [te.torrent_id for te in actual.get_torrent_entries()] == [1501002, 1501001]
+    assert [te.seeders for te in actual.get_torrent_entries()] == [45, 12]
+
+
+def test_release_entry_from_browse_group_unescapes_group_name(mock_red_browse_response: dict[str, Any]) -> None:
+    mock_json = mock_red_browse_response["response"]["results"][1]
+    actual = ReleaseEntry.from_browse_group_json_blob(json_blob=mock_json)
+    assert actual.group_name == "Pulp Fiction (Collector's Edition)"
+    assert [te.torrent_id for te in actual.get_torrent_entries()] == [1501004]
+
+
+@pytest.mark.parametrize(
+    "raw_release_type, expected",
+    [
+        ("Album", RedReleaseType.ALBUM),
+        ("Soundtrack", RedReleaseType.SOUNDTRACK),
+        ("EP", RedReleaseType.EP),
+        ("Live album", RedReleaseType.LIVE_ALBUM),
+        ("DJ Mix", RedReleaseType.DJ_MIX),
+        ("Concert Recording", RedReleaseType.CONCERT_RECORDING),
+        ("Some New Type", RedReleaseType.UNKNOWN),
+        ("7", RedReleaseType.COMPILATION),
+        (3, RedReleaseType.SOUNDTRACK),
+        (9999, RedReleaseType.UNKNOWN),
+        (None, RedReleaseType.UNKNOWN),
+    ],
+)
+def test_release_entry_from_browse_group_release_type(raw_release_type: Any, expected: RedReleaseType) -> None:
+    mock_json = {"groupId": 1, "groupName": "Some Album", "releaseType": raw_release_type, "torrents": []}
+    assert ReleaseEntry.from_browse_group_json_blob(json_blob=mock_json).release_type == expected
+
+
+def test_torrent_entry_from_browse_torrent_json_blob(mock_red_browse_response: dict[str, Any]) -> None:
+    torrent_blob = mock_red_browse_response["response"]["results"][0]["torrents"][0]
+    actual = TorrentEntry.from_browse_torrent_json_blob(json_blob=torrent_blob)
+    assert actual.torrent_id == 1501001
+    assert actual.media == "CD"
+    assert actual.has_log is True
+    assert actual.log_score == 100
+    assert actual.can_use_token is True
+    assert actual.seeders == 12
+
+
 def test_torrent_entry_from_artist_torrent_json_blob_defaults(mock_red_artist_response: dict[str, Any]) -> None:
     """RED-specific torrent keys absent from the artist endpoint's payload default to conservative values."""
     torrent_blobs = mock_red_artist_response["response"]["torrentgroup"][0]["torrent"]

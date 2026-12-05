@@ -4,7 +4,9 @@
 <h2>Ad-hoc RED Search</h2>
 <p>
     Search RED directly for a release. Only <strong>Artist</strong> and one of <strong>Album</strong> or
-    <strong>Track</strong> are required — every other field is optional and is used to refine the search:
+    <strong>Track</strong> are required — an album search can leave <strong>Artist</strong> blank when it sets a
+    <em>release type</em> (e.g. a multi-artist soundtrack or compilation), and is then matched by title alone. Every
+    other field is optional and is used to refine the search:
     <em>release type</em> and <em>release year</em> narrow the matching releases (a year that would rule out every
     match is ignored), while <em>record label</em> and <em>catalog number</em> only nudge the ranking of otherwise
     equal matches. Tick <em>Download top match</em> to also snatch the best matching torrent.
@@ -13,10 +15,12 @@
 <!--
   The form posts (form-encoded, via HTMX) to /adhoc_search, which schedules the search and returns the result
   fragment into #adhoc-result. That fragment then polls /adhoc_result (replacing itself) until the search completes.
+  A rejected submission (422) returns an error fragment, which htmx would otherwise drop; the before-swap handler on
+  #adhoc-result (htmx fires the event on the swap target) swaps it in like a success.
 -->
 <form hx-post="/adhoc_search" hx-target="#adhoc-result" hx-swap="innerHTML" autocomplete="off">
-    <label for="artist">Artist <small>(required)</small></label>
-    <input type="text" id="artist" name="artist" required>
+    <label for="artist">Artist <small>(optional for an album search that sets a release type, e.g. a soundtrack or compilation)</small></label>
+    <input type="text" id="artist" name="artist">
 
     <label for="release">Album / release name</label>
     <input type="text" id="release" name="release" placeholder="Provide this for an album search">
@@ -29,7 +33,7 @@
         <label for="mbid">MusicBrainz release ID</label>
         <input type="text" id="mbid" name="mbid">
 
-        <label for="release_type">Release type <small>(track searches: album, EP, single or soundtrack only)</small></label>
+        <label for="release_type">Release type <small>(required when Artist is blank; track searches: album, EP, single or soundtrack only)</small></label>
         <select id="release_type" name="release_type">
             <option value="">— any —</option>
             {% for rt in release_types %}
@@ -57,7 +61,8 @@
     <button type="submit">Search RED</button>
 </form>
 
-<div id="adhoc-result">
+<div id="adhoc-result"
+     hx-on::before-swap="if (event.detail.xhr.status === 422) { event.detail.shouldSwap = true; event.detail.isError = false; }">
     <p><em>Submit a search to see matching release(s) here.</em></p>
 </div>
 {% endblock %}

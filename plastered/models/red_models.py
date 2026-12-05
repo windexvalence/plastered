@@ -2,7 +2,7 @@ import logging
 from dataclasses import dataclass, field
 from functools import cached_property
 from html import unescape
-from typing import Annotated, Any, NamedTuple, Self
+from typing import TYPE_CHECKING, Annotated, Any, NamedTuple, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
@@ -16,6 +16,9 @@ from plastered.models.types import (
     coerce_to_float_value,
 )
 from plastered.utils.constants import BYTES_IN_GB, BYTES_IN_MB, STORAGE_UNIT_IDENTIFIERS
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -144,7 +147,7 @@ class TorrentEntry:
         return all([other_attrs[attr_name] == attr_val for attr_name, attr_val in self_attrs.items()])
 
     @classmethod
-    def from_artist_torrent_json_blob(cls, json_blob: dict[str, Any]):
+    def from_artist_torrent_json_blob(cls, json_blob: dict[str, Any]) -> Self:
         """
         Construct a TorrentEntry from a torrent object of the `ajax.php?action=artist&<...>` API endpoint's response.
         NOTE: instances constructed via this class method have their reported, lossy_web, and lossy_master fields set
@@ -153,8 +156,20 @@ class TorrentEntry:
         default to conservative values (in particular `can_use_token=False`, so an FL token is never spent on a
         torrent we can't confirm allows it).
         """
+        return cls._from_torrent_json_blob(json_blob=json_blob, torrent_id=json_blob["id"])
+
+    @classmethod
+    def from_browse_torrent_json_blob(cls, json_blob: dict[str, Any]) -> Self:
+        """
+        Construct a TorrentEntry from a torrent object of a grouped `ajax.php?action=browse&<...>` result, which keys
+        the torrent ID as `torrentId`. Otherwise as `from_artist_torrent_json_blob`.
+        """
+        return cls._from_torrent_json_blob(json_blob=json_blob, torrent_id=json_blob["torrentId"])
+
+    @classmethod
+    def _from_torrent_json_blob(cls, json_blob: dict[str, Any], torrent_id: int) -> Self:
         return cls(
-            torrent_id=json_blob["id"],
+            torrent_id=torrent_id,
             media=json_blob["media"],
             format=json_blob["format"],
             encoding=json_blob["encoding"],
@@ -184,11 +199,25 @@ class TorrentEntry:
         return f"https://redacted.sh/torrents.php?torrentid={self.torrent_id}"
 
 
+def _parse_release_type(raw_release_type: Any) -> RedReleaseType:
+    """
+    A group's `releaseType`: the type's id (artist endpoint) or its name (browse endpoint, e.g. "Live album"). RED may
+    introduce types the enum doesn't know about; those degrade to `UNKNOWN` rather than failing the group.
+    """
+    if isinstance(raw_release_type, str) and not raw_release_type.isdigit():
+        return RedReleaseType.__members__.get(raw_release_type.replace(" ", "_").upper(), RedReleaseType.UNKNOWN)
+    try:
+        return RedReleaseType(int(raw_release_type))
+    except TypeError, ValueError:
+        return RedReleaseType.UNKNOWN
+
+
 @dataclass
 class ReleaseEntry:
     """
     Utility class wrapping a single RED release group — along with all the individual torrents in it — as returned by
-    the `ajax.php?action=artist&<...>` API endpoint. Carries the group-level fields used for the client-side
+    the `ajax.php?action=artist&<...>` API endpoint (or, for an artist-less ad-hoc search, the `browse` endpoint's
+    title search). Carries the group-level fields used for the client-side
     title/year/release-type matching and record-label/catalogue-number ranking of candidate groups
     (see `SearchState.get_candidate_release_groups`).
     """
@@ -204,31 +233,55 @@ class ReleaseEntry:
     torrent_entries: list[TorrentEntry] = field(default_factory=list)
 
     @classmethod
-    def from_artist_torrent_group_json_blob(cls, json_blob: dict[str, Any]):
+    def from_artist_torrent_group_json_blob(cls, json_blob: dict[str, Any]) -> Self:
         """
         Construct a ReleaseEntry from a `torrentgroup` object of the `ajax.php?action=artist&<...>` API endpoint's
         response. Torrents whose format/encoding/media fall outside the supported search enums (e.g. AAC or DSD) can
         never match a configured format preference, so they are skipped rather than failing the whole group.
         """
-        torrent_blobs = json_blob.get("torrent", [])
+        return cls._from_group_json_blob(
+            json_blob=json_blob,
+            torrent_blobs=json_blob.get("torrent", []),
+            torrent_parser=TorrentEntry.from_artist_torrent_json_blob,
+            torrent_id_key="id",
+        )
+
+    @classmethod
+    def from_browse_group_json_blob(cls, json_blob: dict[str, Any]) -> Self:
+        """
+        Construct a ReleaseEntry from a grouped result of the `ajax.php?action=browse&<...>` API endpoint's response
+        (see `RedAPIClient.browse_release_groups`). It carries the artist endpoint's group fields, except that its
+        torrents are listed under `torrents` (keyed by `torrentId`) and its `releaseType` is the type's name (e.g.
+        "Live album") rather than its id. Unsupported torrents are skipped as in `from_artist_torrent_group_json_blob`.
+        """
+        return cls._from_group_json_blob(
+            json_blob=json_blob,
+            torrent_blobs=json_blob.get("torrents", []),
+            torrent_parser=TorrentEntry.from_browse_torrent_json_blob,
+            torrent_id_key="torrentId",
+        )
+
+    @classmethod
+    def _from_group_json_blob(
+        cls,
+        json_blob: dict[str, Any],
+        torrent_blobs: list[dict[str, Any]],
+        torrent_parser: Callable[[dict[str, Any]], TorrentEntry],
+        torrent_id_key: str,
+    ) -> Self:
         torrent_entries = []
         for torrent_blob in torrent_blobs:
             try:
-                torrent_entries.append(TorrentEntry.from_artist_torrent_json_blob(json_blob=torrent_blob))
+                torrent_entries.append(torrent_parser(torrent_blob))
             except ValueError:
                 _LOGGER.debug(
-                    f"Skipping torrent id={torrent_blob.get('id')} in group id={json_blob.get('groupId')}: "
+                    f"Skipping torrent id={torrent_blob.get(torrent_id_key)} in group id={json_blob.get('groupId')}: "
                     "unsupported format/encoding/media."
                 )
         # Order the group's torrents best-seeded-first: `select_best_torrent` takes the first size-acceptable torrent
         # per format preference, so this keeps the snatch preferring healthy torrents (the artist endpoint lists
-        # torrents in edition order, unlike the seeder-ordered browse results this flow replaced).
+        # torrents in edition order).
         torrent_entries.sort(key=lambda te: te.seeders or 0, reverse=True)
-        try:
-            release_type = RedReleaseType(json_blob["releaseType"])
-        except ValueError:
-            # RED may introduce release-type ids the enum doesn't know about; degrade rather than fail the group.
-            release_type = RedReleaseType.UNKNOWN
         record_labels = {json_blob.get("groupRecordLabel"), *(tb.get("remasterRecordLabel") for tb in torrent_blobs)}
         catalogue_numbers = {
             json_blob.get("groupCatalogueNumber"),
@@ -236,10 +289,10 @@ class ReleaseEntry:
         }
         return cls(
             group_id=json_blob["groupId"],
-            # Text fields in the artist endpoint's response are HTML-escaped (e.g. "&amp;"); unescape them so the
-            # client-side title matching and label/catalogue-number ranking compare against the real values.
+            # Text fields in RED's responses are HTML-escaped (e.g. "&amp;"); unescape them so the client-side title
+            # matching and label/catalogue-number ranking compare against the real values.
             group_name=unescape(json_blob["groupName"]),
-            release_type=release_type,
+            release_type=_parse_release_type(raw_release_type=json_blob["releaseType"]),
             group_year=json_blob.get("groupYear"),
             record_labels=frozenset(unescape(label) for label in record_labels if label),
             catalogue_numbers=frozenset(

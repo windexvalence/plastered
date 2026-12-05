@@ -69,6 +69,7 @@ class SearchRecord(SQLModel, table=True):
     submit_timestamp: int
     is_manual: bool
     entity_type: EntityType
+    # Empty for an ad-hoc album search without an artist (the column predates optional artists and is NOT NULL).
     artist: str
     entity: str
     media: MediaEnum | None = Field(default=None)
@@ -80,7 +81,7 @@ class SearchRecord(SQLModel, table=True):
     def from_search_item(cls, si: SearchItem) -> Self:
         return cls(
             is_manual=si.is_manual,
-            artist=si.initial_info.get_human_readable_artist_str(),
+            artist=si.artist_name or "",
             entity=si.initial_info.get_human_readable_entity_str(),
             submit_timestamp=int(datetime.now(tz=UTC).timestamp()),
             entity_type=si.initial_info.entity_type,

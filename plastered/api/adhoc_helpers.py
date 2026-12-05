@@ -33,8 +33,21 @@ def _clean(value: str | None) -> str | None:
     return stripped or None
 
 
+def _validation_error_detail(ex: ValidationError) -> str:
+    """
+    The readable messages of a `ValidationError` (prefixed by the field, when one is at fault), without pydantic's
+    input dumps, doc links and the "Value error, " prefix of a model validator's message.
+    """
+    messages: list[str] = []
+    for error in ex.errors():
+        msg = str(error["msg"]).removeprefix("Value error, ")
+        loc = ".".join(str(part) for part in error["loc"])
+        messages.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(messages)
+
+
 def build_adhoc_request_from_form(
-    artist: str,
+    artist: str | None = None,
     release: str | None = None,
     track: str | None = None,
     mbid: str | None = None,
@@ -51,7 +64,7 @@ def build_adhoc_request_from_form(
     """
     try:
         search = AdhocSearch(
-            artist=artist,
+            artist=_clean(artist),
             release=_clean(release),
             track=_clean(track),
             mbid=_clean(mbid),
@@ -64,8 +77,12 @@ def build_adhoc_request_from_form(
         overrides = RedSearchOverrides(
             snatch=snatch, max_size_gb=float(cleaned_max_size) if cleaned_max_size is not None else None
         )
-    except (ValidationError, ValueError) as ex:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ex)) from ex
+    except ValidationError as ex:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_validation_error_detail(ex)
+        ) from ex
+    except ValueError as ex:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(ex)) from ex
     return AdhocSearchRequest(search=search, overrides=overrides)
 
 
@@ -78,7 +95,7 @@ def schedule_adhoc_search(
     """
     record = SearchRecord(
         is_manual=True,
-        artist=req.search.artist,
+        artist=req.search.artist or "",
         entity=req.search.get_human_readable_entity_str(),
         entity_type=req.search.entity_type,
         submit_timestamp=req.search.submit_timestamp,
@@ -118,11 +135,23 @@ def load_adhoc_request(session: Session, search_id: int) -> AdhocSearchRequest |
 
 
 def _request_from_record(record: SearchRecord) -> AdhocSearchRequest:
-    """Rebuilds the request of an ad-hoc search that has no stored request from its record: artist + album/track."""
+    """
+    Rebuilds the request of an ad-hoc search that has no stored request from its record: artist + album/track.
+    Raises an `HTTPException` (422) when the record alone does not describe a valid search: an artist-less search
+    also needs its release type, which only the stored request carries.
+    """
     is_album = record.entity_type == EntityType.ALBUM
-    search = AdhocSearch(
-        artist=record.artist, release=record.entity if is_album else None, track=None if is_album else record.entity
-    )
+    try:
+        search = AdhocSearch(
+            artist=record.artist or None,
+            release=record.entity if is_album else None,
+            track=None if is_album else record.entity,
+        )
+    except ValidationError as ex:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Ad-hoc search id={record.id} cannot be retried: {_validation_error_detail(ex)}",
+        ) from ex
     return AdhocSearchRequest(search=search)
 
 
@@ -131,7 +160,8 @@ def retry_adhoc_search(
 ) -> int:
     """
     Re-submits the request of the ad-hoc search identified by `search_id` as a new search (same request, fresh submit
-    timestamp) and returns the new search's id. Raises an `HTTPException` (404) when no ad-hoc search has that id.
+    timestamp) and returns the new search's id. Raises an `HTTPException` (404) when no ad-hoc search has that id, or
+    (422) when its request can be neither loaded nor rebuilt (see `_request_from_record`).
     """
     record = session.exec(select(SearchRecord).where(SearchRecord.id == search_id)).first()
     if record is None or not record.is_manual:

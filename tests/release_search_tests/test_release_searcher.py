@@ -4,7 +4,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plastered.config.app_settings import AppSettings, RedSearchOverrides
-from plastered.models import AdhocSearch, EntityType as et, LFMRec, MBRelease, SearchItem, TorrentEntry as te
+from plastered.models import (
+    AdhocSearch,
+    EntityType as et,
+    LFMRec,
+    MBRelease,
+    RedUserDetails,
+    SearchItem,
+    TorrentEntry as te,
+)
 from plastered.release_search.processors import SearchItemProcessorChain
 from plastered.release_search.release_searcher import ReleaseSearcher, _dedupe_recs
 from plastered.release_search.search_helpers import SearchState
@@ -180,6 +188,71 @@ def test_adhoc_search(mock_kwargs: _MockRsKwargs, adhoc_search: AdhocSearch, sna
             else:
                 mock_record_matched_method.assert_called_once_with()
                 mock_snatch_matches_method.assert_not_called()
+
+
+def test_adhoc_search_without_artist_end_to_end(
+    valid_app_settings: AppSettings, no_snatch_user_details: RedUserDetails
+) -> None:
+    """
+    An artist-less soundtrack search runs the real chain against the mocked APIs: no Last.fm or MusicBrainz request,
+    a RED title search instead of the artist lookup, and the client-side match records the best torrent.
+    """
+    from sqlalchemy.pool import StaticPool
+    from sqlmodel import Session, SQLModel, create_engine
+
+    from plastered.actions.api_actions import adhoc_result_action
+    from plastered.db.db_models import SearchRecord, Status
+    from plastered.models import RedReleaseType, SearchStage
+
+    adhoc_search = AdhocSearch(
+        release="Pulp Fiction: Music From the Motion Picture", release_type=RedReleaseType.SOUNDTRACK
+    )
+    record = SearchRecord(
+        is_manual=True,
+        artist="",
+        entity=adhoc_search.get_human_readable_entity_str(),
+        entity_type=adhoc_search.entity_type,
+        submit_timestamp=adhoc_search.submit_timestamp,
+        status=Status.IN_PROGRESS,
+    )
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(record)
+        session.commit()
+        session.refresh(record)
+    assert record.id is not None
+    with (
+        patch("plastered.db.db_utils.get_engine", return_value=engine),
+        patch.object(LFMAPIClient, "get_album_info") as mock_lfm_album_info,
+        patch.object(LFMAPIClient, "get_track_info") as mock_lfm_track_info,
+        patch.object(MusicBrainzAPIClient, "request_release_details") as mock_mb_release_details,
+        patch.object(MusicBrainzAPIClient, "search_release_mbid") as mock_mb_release_search,
+        patch.object(RedAPIClient, "get_artist_release_groups") as mock_red_artist,
+        ReleaseSearcher(app_settings=valid_app_settings, red_user_details=no_snatch_user_details) as rs,
+    ):
+        rs.adhoc_search(adhoc_search=adhoc_search, search_id=record.id, overrides=RedSearchOverrides(snatch=False))
+    for mock_lookup in (
+        mock_lfm_album_info,
+        mock_lfm_track_info,
+        mock_mb_release_details,
+        mock_mb_release_search,
+        mock_red_artist,
+    ):
+        mock_lookup.assert_not_called()
+    with Session(engine) as session:
+        result = adhoc_result_action(search_id=record.id, session=session)
+    engine.dispose()
+    assert result is not None
+    assert result.searchrecord.status == Status.MATCHED
+    # Of the two soundtrack groups RED's title search returns, only the exactly-titled one matches; its 24-bit WEB
+    # torrent is the top format preference available.
+    assert result.matched is not None and result.matched.tid == 1501002
+    assert [step.stage for step in result.steps] == [
+        SearchStage.MB_RELEASE,
+        SearchStage.RED_BROWSE,
+        SearchStage.RED_MATCH,
+    ]
 
 
 @pytest.mark.parametrize("snatch_raises", [False, True])

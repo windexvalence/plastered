@@ -56,9 +56,10 @@ def _required_search_kwargs(use_release_type: bool, use_first_release_year: bool
 @dataclass(frozen=True)
 class ReleaseGroupMatches:
     """
-    The outcome of matching one wanted release against an artist's RED release groups
-    (`SearchState.match_release_groups`): the candidate groups, best first, plus how the title, release-type and
-    year rules treated the artist's groups, which `describe` renders for the search trace.
+    The outcome of matching one wanted release against the RED release groups — an artist's listing, or a title
+    search's results for an artist-less ad-hoc search (`SearchState.match_release_groups`): the candidate groups, best
+    first, plus how the title, release-type and year rules treated the groups, which `describe` renders for the search
+    trace.
     """
 
     wanted_title: str
@@ -73,6 +74,8 @@ class ReleaseGroupMatches:
     year_dropped: int = 0
     year_ignored: bool = False
     non_origin_type_ignored: int = 0
+    # How many candidates share the best rank (title score, release-type match, label match, catalogue-number match).
+    best_ranked: int = 0
 
     def describe(self) -> str:
         title = quoted(self.wanted_title)
@@ -187,8 +190,9 @@ class SearchState:
         strict_release_type: bool = True,
     ) -> list[ReleaseEntry]:
         """
-        Matches the wanted release against the artist's RED release groups client-side (RED's search offers no fuzzy
-        matching, so titles are matched here rather than via the browse endpoint's exact `groupname` param). The wanted
+        Matches the wanted release against the RED release groups client-side: the artist's listing (RED's search
+        offers no fuzzy matching, so titles are matched here rather than via the browse endpoint's exact `groupname`
+        param), or — for an ad-hoc album search without an artist — the groups that `groupname` search found. The wanted
         release is the item's own (`si.release_name` + `si.get_search_kwargs()`), or — for a track item — the given
         `origin` candidate (its title + `si.get_origin_search_kwargs`). Returns the matching groups ordered best-first:
 
@@ -282,6 +286,8 @@ class SearchState:
 
         # `sort` is stable, so equally-ranked groups keep RED's own (release-type + year) listing order.
         scored_entries.sort(key=_rank_key, reverse=True)
+        best_rank_key = _rank_key(scored_entries[0]) if scored_entries else None
+        best_ranked = sum(1 for scored_entry in scored_entries if _rank_key(scored_entry) == best_rank_key)
         return ReleaseGroupMatches(
             wanted_title=wanted_title,
             wanted_release_type=RedReleaseType(wanted_release_type) if wanted_release_type is not None else None,
@@ -293,20 +299,38 @@ class SearchState:
             year_dropped=year_dropped,
             year_ignored=year_ignored,
             non_origin_type_ignored=non_origin_type_ignored,
+            best_ranked=best_ranked,
         )
 
     def match_album_release(self, si: SearchItem, release_entries: list[ReleaseEntry]) -> TorrentMatch:
         """
-        Matches an album item's release against the artist's RED release groups (`match_release_groups`) and ranks
+        Matches an album item's release against the RED release groups (`match_release_groups`) and ranks
         the candidates' torrents against the format preferences (`select_best_torrent`), tracing the outcome on the
         item.
+
+        Without an artist, same-titled groups may be unrelated releases (e.g. two films' "Halloween" soundtracks), so
+        only the single best-ranked group may match: `select_best_torrent` prefers formats over candidate rank, which
+        would otherwise pick a lower-ranked group with a better format. A tie for the best rank is ambiguous and
+        matches nothing; a year, label, catalogue number or MBID can break it.
         """
         matches = self.match_release_groups(si=si, release_entries=release_entries)
-        torrent_match = self.select_best_torrent(release_entries=matches.entries)
+        candidates = matches.entries
+        if si.artist_name is None and matches.best_ranked > 1:
+            torrent_match = TorrentMatch(torrent_entry=None, above_max_size_found=False)
+            detail = (
+                f"{matches.describe()}; {matches.best_ranked} of them tie for the best match, so none was picked "
+                "without an artist — add a release year, record label, catalogue number or MusicBrainz release ID "
+                "to single one out"
+            )
+        else:
+            if si.artist_name is None:
+                candidates = candidates[:1]
+            torrent_match = self.select_best_torrent(release_entries=candidates)
+            detail = self._describe_match_attempt(matches=matches, torrent_match=torrent_match)
         si.add_trace_step(
             stage=SearchStage.RED_MATCH,
             outcome=SearchStepOutcome.OK if torrent_match.torrent_entry is not None else SearchStepOutcome.WARNING,
-            detail=self._describe_match_attempt(matches=matches, torrent_match=torrent_match),
+            detail=detail,
         )
         return torrent_match
 
@@ -400,10 +424,15 @@ class SearchState:
         return TorrentMatch(torrent_entry=None, above_max_size_found=above_max_size_found)
 
     def _previously_snatched_release(self, si: SearchItem, release_name: str) -> bool:
-        """Whether `skip_prior_snatches` rules the release out: the user already snatched it (artist + release name)."""
+        """
+        Whether `skip_prior_snatches` rules the release out: the user already snatched it (artist + release name).
+        Never for an item without an artist, whose snatch is only deduped by torrent ID after the RED match (see
+        `_post_red_search_rule_not_dupe_snatch`).
+        """
         return (
             self._skip_prior_snatches
             and self._red_user_details is not None
+            and si.artist_name is not None
             and self._red_user_details.has_snatched_release(artist=si.artist_name, release=release_name)
         )
 
@@ -437,9 +466,7 @@ class SearchState:
         # Use `si.release_name`, not `initial_info.get_human_readable_entity_str()`: for a track the latter is the track
         # name, whereas the prior-snatch dict is keyed by release name. `release_name` is the album name for albums and
         # the resolved origin-release name for tracks (this filter runs after track resolution in the chain).
-        if self._skip_prior_snatches and self._red_user_details.has_snatched_release(
-            artist=si.artist_name, release=si.release_name
-        ):
+        if self._previously_snatched_release(si=si, release_name=si.release_name):
             return SkipReason.ALREADY_SNATCHED
         return None
 

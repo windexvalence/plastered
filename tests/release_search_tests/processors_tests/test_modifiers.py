@@ -5,11 +5,13 @@ import pytest
 
 from plastered.db.db_models import SearchRecord
 from plastered.models import (
+    AdhocSearch,
     EntityType,
     LFMAlbumInfo,
     MBRelease,
     OriginRelease,
     OriginSource,
+    RedReleaseType,
     ReleaseEntry,
     SearchItem,
     SearchStage,
@@ -36,11 +38,18 @@ from plastered.utils.exceptions import (
     LFMRequestFailureException,
     MusicBrainzClientException,
     MusicBrainzRequestFailureException,
+    SearchItemException,
 )
 from plastered.utils.http_clients import LFMAPIClient, MusicBrainzAPIClient, RedAPIClient
 from plastered.utils.constants import MUSICBRAINZ_LOOKUP_LINKED_ENTITY_CAP
 
 _UPSERT_RESOLVED_ORIGIN = "plastered.release_search.processors.modifiers.upsert_resolved_origin"
+
+
+def _artistless_album_item(mbid: str | None = None) -> SearchItem:
+    return SearchItem(
+        initial_info=AdhocSearch(release="Pulp Fiction", release_type=RedReleaseType.SOUNDTRACK, mbid=mbid)
+    )
 
 
 class _MockProcKwargs(TypedDict):
@@ -515,6 +524,14 @@ class TestResolveTrackOriginModifier:
         mock_upsert.assert_not_called()
 
 
+def test_resolve_track_origin_modifier_without_artist_raises(mock_process_kwargs: _MockProcKwargs) -> None:
+    """Unreachable through validation (`AdhocSearch` rejects an artist-less track search), but guarded."""
+    si = SearchItem(initial_info=AdhocSearch.model_construct(track="Misirlou"))
+    with pytest.raises(SearchItemException, match="A track search requires an artist"):
+        ResolveTrackOriginModifier.process(si=si, **mock_process_kwargs)
+    mock_process_kwargs["lfm"].get_track_info.assert_not_called()
+
+
 def test_describe_origin_candidates_names_the_top_few() -> None:
     candidates = [_origin(f"Album {i}", date=str(2000 + i)) for i in range(7)]
     assert _describe_origin_candidates(candidates=candidates) == (
@@ -741,6 +758,57 @@ def test_request_release_details_with_fallback_no_search_result(
     assert mock_si.trace == []
 
 
+def test_attempt_resolve_mb_release_modifier_without_artist_or_mbid_skips(mock_process_kwargs: _MockProcKwargs) -> None:
+    """An artist-less search never runs the (title-only) MB release search."""
+    si = _artistless_album_item()
+    actual = AttemptResolveMBReleaseModifier.process(si=si, **mock_process_kwargs)
+    assert actual is si and actual._mb_release is None
+    mock_process_kwargs["mb"].search_release_mbid.assert_not_called()
+    mock_process_kwargs["mb"].request_release_details.assert_not_called()
+    assert actual.trace == [
+        TraceStep(
+            stage=SearchStage.MB_RELEASE,
+            outcome=SearchStepOutcome.OK,
+            detail="No artist or release MBID to look the release up by; continuing without release details",
+        )
+    ]
+
+
+def test_attempt_resolve_mb_release_modifier_without_artist_looks_up_the_given_mbid(
+    mock_musicbrainz_release_json: dict[str, Any], mock_process_kwargs: _MockProcKwargs
+) -> None:
+    mock_process_kwargs["mb"].request_release_details.return_value = mock_musicbrainz_release_json
+    si = _artistless_album_item(mbid="user-mbid")
+    actual = AttemptResolveMBReleaseModifier.process(si=si, **mock_process_kwargs)
+    assert actual._mb_release == MBRelease.construct_from_api(json_blob=mock_musicbrainz_release_json)
+    mock_process_kwargs["mb"].request_release_details.assert_called_once_with(mbid="user-mbid")
+    mock_process_kwargs["mb"].search_release_mbid.assert_not_called()
+    assert [(step.stage, step.outcome) for step in actual.trace] == [(SearchStage.MB_RELEASE, SearchStepOutcome.OK)]
+    assert "via MBID lookup" in actual.trace[0].detail
+
+
+def test_attempt_resolve_mb_release_modifier_without_artist_stale_mbid_does_not_search(
+    mock_process_kwargs: _MockProcKwargs,
+) -> None:
+    mock_process_kwargs["mb"].request_release_details.side_effect = MusicBrainzClientException("404")
+    si = _artistless_album_item(mbid="stale-mbid")
+    actual = AttemptResolveMBReleaseModifier.process(si=si, **mock_process_kwargs)
+    assert actual._mb_release is None and actual.mb_request_failed is False
+    mock_process_kwargs["mb"].search_release_mbid.assert_not_called()
+    assert actual.trace == [
+        TraceStep(
+            stage=SearchStage.MB_RELEASE,
+            outcome=SearchStepOutcome.WARNING,
+            detail='MusicBrainz does not serve release MBID "stale-mbid"',
+        ),
+        TraceStep(
+            stage=SearchStage.MB_RELEASE,
+            outcome=SearchStepOutcome.WARNING,
+            detail='No MusicBrainz release found for "Pulp Fiction"; continuing without release details',
+        ),
+    ]
+
+
 def test_describe_mb_release_without_optional_fields() -> None:
     bare = MBRelease(
         mbid="m", title="T", artist="a", primary_type="Other", release_date="2020", release_group_mbid="rg"
@@ -957,6 +1025,60 @@ class TestSearchRedReleaseByPrefsModifier:
         mock_upsert.assert_called_once_with(
             search_id=3, origin=candidates[1], candidate_rank=1, candidate_count=2, matched=True
         )
+
+    def test_artistless_album_item_uses_the_title_search(self, mock_process_kwargs: _MockProcKwargs) -> None:
+        release_entries = [MagicMock(spec=ReleaseEntry), MagicMock(spec=ReleaseEntry)]
+        mock_process_kwargs["red"].browse_release_groups.return_value = release_entries
+        mock_process_kwargs["state"].match_album_release.return_value = TorrentMatch(
+            torrent_entry=None, above_max_size_found=False
+        )
+        si = _artistless_album_item()
+        actual = SearchRedReleaseByPrefsModifier.process(si=si, **mock_process_kwargs)
+        mock_process_kwargs["red"].browse_release_groups.assert_called_once_with(
+            group_name="Pulp Fiction", release_type=RedReleaseType.SOUNDTRACK
+        )
+        mock_process_kwargs["red"].get_artist_release_groups.assert_not_called()
+        mock_process_kwargs["state"].get_cached_artist_release_groups.assert_not_called()
+        mock_process_kwargs["state"].cache_artist_release_groups.assert_not_called()
+        mock_process_kwargs["state"].match_album_release.assert_called_once_with(si=si, release_entries=release_entries)
+        assert actual.trace == [
+            TraceStep(
+                stage=SearchStage.RED_BROWSE,
+                outcome=SearchStepOutcome.OK,
+                detail='RED lists 2 release groups titled like "Pulp Fiction" (soundtrack)',
+            )
+        ]
+
+    def test_artistless_album_item_title_search_finds_nothing(self, mock_process_kwargs: _MockProcKwargs) -> None:
+        mock_process_kwargs["red"].browse_release_groups.return_value = []
+        mock_process_kwargs["state"].match_album_release.return_value = TorrentMatch(
+            torrent_entry=None, above_max_size_found=False
+        )
+        actual = SearchRedReleaseByPrefsModifier.process(si=_artistless_album_item(), **mock_process_kwargs)
+        assert actual.trace == [
+            TraceStep(
+                stage=SearchStage.RED_BROWSE,
+                outcome=SearchStepOutcome.WARNING,
+                detail='RED lists no release groups titled like "Pulp Fiction" (soundtrack)',
+            )
+        ]
+
+    def test_artistless_album_item_title_search_failure(self, mock_process_kwargs: _MockProcKwargs) -> None:
+        mock_process_kwargs["red"].browse_release_groups.side_effect = KeyError("response")
+        mock_process_kwargs["state"].match_album_release.return_value = TorrentMatch(
+            torrent_entry=None, above_max_size_found=False
+        )
+        si = _artistless_album_item()
+        actual = SearchRedReleaseByPrefsModifier.process(si=si, **mock_process_kwargs)
+        mock_process_kwargs["state"].match_album_release.assert_called_once_with(si=si, release_entries=[])
+        assert actual.torrent_entry is None
+        assert actual.trace == [
+            TraceStep(
+                stage=SearchStage.RED_BROWSE,
+                outcome=SearchStepOutcome.WARNING,
+                detail='RED title search failed for "Pulp Fiction" (soundtrack)',
+            )
+        ]
 
     def test_track_item_without_match_persists_nothing(
         self, mock_process_kwargs: _MockProcKwargs, make_track_search_item: pytest.FixtureRequest

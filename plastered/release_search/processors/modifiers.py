@@ -21,12 +21,13 @@ from plastered.models import (
     release_type_name,
 )
 from plastered.release_search.processors.bases import SearchItemModifier
-from plastered.utils.constants import MUSICBRAINZ_LOOKUP_LINKED_ENTITY_CAP
+from plastered.utils.constants import MUSICBRAINZ_LOOKUP_LINKED_ENTITY_CAP, RED_PARAM_RELEASE_TYPE
 from plastered.utils.exceptions import (
     LFMClientException,
     LFMRequestFailureException,
     MusicBrainzClientException,
     MusicBrainzRequestFailureException,
+    SearchItemException,
 )
 
 if TYPE_CHECKING:
@@ -103,6 +104,9 @@ class ResolveTrackOriginModifier(SearchItemModifier):
     def process(
         si: SearchItem, state: SearchState, lfm: LFMAPIClient, mb: MusicBrainzAPIClient, red: RedAPIClient
     ) -> SearchItem:
+        if (artist_name := si.artist_name) is None:
+            # `AdhocSearch` validation already rejects an artist-less track search.
+            raise SearchItemException(f"A track search requires an artist: {si.initial_info}")
         lfm_candidate: OriginRelease | None = None
         recording_mbid: str | None = None
         artist_mbid: str | None = None
@@ -137,7 +141,7 @@ class ResolveTrackOriginModifier(SearchItemModifier):
             if recording_mbid:
                 lookups.append("recording lookup by MBID")
                 mb_candidates = mb.lookup_recording_origin_releases(
-                    recording_mbid=recording_mbid, artist_name=si.artist_name, artist_mbid=artist_mbid
+                    recording_mbid=recording_mbid, artist_name=artist_name, artist_mbid=artist_mbid
                 )
             # The search fills the gap when the lookup listed no release a track can originate from (ranking would
             # drop every listed one) or when its capped listing may have left out the original album; ranking
@@ -146,7 +150,7 @@ class ResolveTrackOriginModifier(SearchItemModifier):
             if not has_origin_type_release or len(mb_candidates) >= MUSICBRAINZ_LOOKUP_LINKED_ENTITY_CAP:
                 lookups.append("recording search")
                 mb_candidates = mb_candidates + mb.search_recording_origin_releases(
-                    track_name=si.track_name, artist_name=si.artist_name, artist_mbid=artist_mbid
+                    track_name=si.track_name, artist_name=artist_name, artist_mbid=artist_mbid
                 )
         except MusicBrainzRequestFailureException as ex:
             _LOGGER.warning(f"{ex.__class__.__name__} during track origin release resolution: {si}: {ex}")
@@ -167,7 +171,7 @@ class ResolveTrackOriginModifier(SearchItemModifier):
                     f"MusicBrainz lists {counted(len(mb_candidates), 'release')} for {listed_for} ({via})"
                     if mb_candidates
                     else f"MusicBrainz lists no release for a recording of {quoted(si.track_name)} by "
-                    f"{quoted(si.artist_name)} ({via})"
+                    f"{quoted(artist_name)} ({via})"
                 ),
             )
         si.set_origin_candidates(rank_origin_candidates(mb_candidates=mb_candidates, lfm_candidate=lfm_candidate))
@@ -175,7 +179,7 @@ class ResolveTrackOriginModifier(SearchItemModifier):
         if (top_origin := si.top_origin) is not None:
             _LOGGER.debug(
                 f"Resolved {len(si.origin_candidates)} candidate origin release(s) for track '{si.track_name}' by "
-                f"'{si.artist_name}'; top candidate: '{top_origin.release_name}' ({top_origin.source})."
+                f"'{artist_name}'; top candidate: '{top_origin.release_name}' ({top_origin.source})."
             )
             upsert_resolved_origin(
                 search_id=si.search_id,
@@ -220,24 +224,29 @@ def _request_release_details_with_fallback(
     """
     The MB release details for `mbid` when one is known and MB still serves it. Otherwise (no MBID, or a stale one MB
     answers with an error) an MBID is resolved via the MB release search first — its Lucene scoring tolerates minor
-    naming differences, unlike an exact lookup. Returns the details (`None` when no release could be resolved) and
-    how the MBID was obtained (`_VIA_MBID_LOOKUP` / `_VIA_RELEASE_SEARCH`). Raises
+    naming differences, unlike an exact lookup. An item without an artist never searches: a title-only search's top
+    hit is a guess. Returns the details (`None` when no release could be resolved) and how the MBID was obtained
+    (`_VIA_MBID_LOOKUP` / `_VIA_RELEASE_SEARCH`). Raises
     `MusicBrainzRequestFailureException` on a transport failure / unusable payload and `MusicBrainzClientException`
     on an error response for a searched MBID.
     """
+    artist_name = si.artist_name
     if mbid:
         try:
             return mb.request_release_details(mbid=mbid), _VIA_MBID_LOOKUP
         except MusicBrainzClientException as ex:
             if isinstance(ex, MusicBrainzRequestFailureException):
                 raise
-            _LOGGER.info(f"MB does not serve release MBID '{mbid}' for '{si}'; resolving one via the release search.")
+            _LOGGER.info(f"MB does not serve release MBID '{mbid}' for '{si}'.")
+            detail = f"MusicBrainz does not serve release MBID {quoted(mbid)}"
             si.add_trace_step(
                 stage=SearchStage.MB_RELEASE,
                 outcome=SearchStepOutcome.WARNING,
-                detail=f"MusicBrainz does not serve release MBID {quoted(mbid)}; searching for the release instead",
+                detail=f"{detail}; searching for the release instead" if artist_name is not None else detail,
             )
-    searched_mbid = mb.search_release_mbid(artist_name=si.artist_name, release_name=si.release_name)
+    if artist_name is None:
+        return None, _VIA_MBID_LOOKUP
+    searched_mbid = mb.search_release_mbid(artist_name=artist_name, release_name=si.release_name)
     if not searched_mbid:
         return None, _VIA_RELEASE_SEARCH
     return mb.request_release_details(mbid=searched_mbid), _VIA_RELEASE_SEARCH
@@ -272,8 +281,16 @@ class AttemptResolveMBReleaseModifier(SearchItemModifier):
         if not state.mb_resolution_would_be_used(si=si):
             _LOGGER.debug("MusicBrainz release resolution not required; skipping the lookup.")
             return si
+        mbid = si.get_matched_mbid()
+        if si.artist_name is None and not mbid:
+            si.add_trace_step(
+                stage=SearchStage.MB_RELEASE,
+                outcome=SearchStepOutcome.OK,
+                detail="No artist or release MBID to look the release up by; continuing without release details",
+            )
+            return si
         try:
-            mb_release_json, via = _request_release_details_with_fallback(si=si, mb=mb, mbid=si.get_matched_mbid())
+            mb_release_json, via = _request_release_details_with_fallback(si=si, mb=mb, mbid=mbid)
         except MusicBrainzRequestFailureException:
             _LOGGER.error(f"Musicbrainz request failure for search item '{si}'.", exc_info=True)
             si.mb_request_failed = True
@@ -285,8 +302,9 @@ class AttemptResolveMBReleaseModifier(SearchItemModifier):
             return si
         if mb_release_json is None:
             _LOGGER.debug(f"No MB release resolved for artist: '{si.artist_name}', release: '{si.release_name}'")
+            by_artist = f" by {quoted(si.artist_name)}" if si.artist_name is not None else ""
             _trace_unresolved_mb_release(
-                si=si, detail=f"No MusicBrainz release found for {quoted(si.release_name)} by {quoted(si.artist_name)}"
+                si=si, detail=f"No MusicBrainz release found for {quoted(si.release_name)}{by_artist}"
             )
             return si
         try:
@@ -312,13 +330,57 @@ def _trace_unresolved_mb_release(si: SearchItem, detail: str) -> None:
     )
 
 
-def _artist_release_groups(si: SearchItem, state: SearchState, red: RedAPIClient) -> list[ReleaseEntry]:
+def _red_release_groups(si: SearchItem, state: SearchState, red: RedAPIClient) -> list[ReleaseEntry]:
+    """
+    The RED release groups to match the item against: the artist's listing, or — for an ad-hoc album search without
+    an artist — the groups RED's title search finds.
+    """
+    if (artist_name := si.artist_name) is None:
+        return _title_search_release_groups(si=si, red=red)
+    return _artist_release_groups(si=si, artist_name=artist_name, state=state, red=red)
+
+
+def _title_search_release_groups(si: SearchItem, red: RedAPIClient) -> list[ReleaseEntry]:
+    """
+    The RED release groups titled like the item's release, of its release type, via RED's title search. The lookup
+    is traced on the item. A failed request yields an empty listing. Nothing is cached: an artist-less search is a
+    single ad-hoc search, never part of a scraper run.
+    """
+    raw_release_type = si.get_search_kwargs().get(RED_PARAM_RELEASE_TYPE)
+    release_type = RedReleaseType(raw_release_type) if raw_release_type is not None else None
+    searched = quoted(si.release_name)
+    if release_type is not None:
+        searched += f" ({release_type_name(release_type)})"
+    try:
+        release_entries = red.browse_release_groups(group_name=si.release_name, release_type=release_type)
+    except Exception:
+        _LOGGER.error(f"RED title search failed for release '{si.release_name}': ", exc_info=True)
+        si.add_trace_step(
+            stage=SearchStage.RED_BROWSE,
+            outcome=SearchStepOutcome.WARNING,
+            detail=f"RED title search failed for {searched}",
+        )
+        return []
+    si.add_trace_step(
+        stage=SearchStage.RED_BROWSE,
+        outcome=SearchStepOutcome.OK if release_entries else SearchStepOutcome.WARNING,
+        detail=(
+            f"RED lists {counted(len(release_entries), 'release group')} titled like {searched}"
+            if release_entries
+            else f"RED lists no release groups titled like {searched}"
+        ),
+    )
+    return release_entries
+
+
+def _artist_release_groups(
+    si: SearchItem, artist_name: str, state: SearchState, red: RedAPIClient
+) -> list[ReleaseEntry]:
     """
     The artist's RED release groups: this run's cached listing, else fetched now (and cached for later recs by the
     artist this run). The lookup is traced on the item. A failed request yields an empty listing and is deliberately
     NOT cached, so a transient failure doesn't turn every later rec by the artist into a silent no-match.
     """
-    artist_name = si.artist_name
     release_entries = state.get_cached_artist_release_groups(artist_name=artist_name)
     if release_entries is not None:
         _LOGGER.debug(f"Using this run's cached RED release-group listing for artist '{artist_name}'.")
@@ -354,12 +416,12 @@ class SearchRedReleaseByPrefsModifier(SearchItemModifier):
     def process(
         si: SearchItem, state: SearchState, lfm: LFMAPIClient, mb: MusicBrainzAPIClient, red: RedAPIClient
     ) -> SearchItem:
-        # Issue at most one artist-endpoint request per artist per run and do all release matching client-side: the
-        # wanted title (plus year/release-type filters and label/catalogue-number ranking) selects the candidate
-        # groups, then the candidates' torrents are ranked against the format preferences
-        # (`SearchState.match_album_release`). A track item tries each of its origin candidates in turn
-        # (`SearchState.match_track_origin_candidates`).
-        release_entries = _artist_release_groups(si=si, state=state, red=red)
+        # Issue at most one artist-endpoint request per artist per run (or one title search for an artist-less ad-hoc
+        # album search) and do all release matching client-side: the wanted title (plus year/release-type filters and
+        # label/catalogue-number ranking) selects the candidate groups, then the candidates' torrents are ranked
+        # against the format preferences (`SearchState.match_album_release`). A track item tries each of its origin
+        # candidates in turn (`SearchState.match_track_origin_candidates`).
+        release_entries = _red_release_groups(si=si, state=state, red=red)
         if si.origin_candidates:
             torrent_match = state.match_track_origin_candidates(si=si, release_entries=release_entries)
         else:

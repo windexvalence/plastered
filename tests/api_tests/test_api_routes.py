@@ -112,6 +112,7 @@ def test_inspect_run_endpoint(client: TestClient, mock_record_found: bool) -> No
     [
         {"search": {"artist": "Fake Artist", "release": "Fake Album"}},
         {"search": {"artist": "Fake Artist", "track": "Fake Track"}, "overrides": {"snatch": True}},
+        {"search": {"release": "Pulp Fiction", "release_type": 3}},
     ],
 )
 def test_adhoc_search_endpoint(client: TestClient, body: dict) -> None:
@@ -125,10 +126,21 @@ def test_adhoc_search_endpoint(client: TestClient, body: dict) -> None:
         mock_schedule.assert_called_once()
 
 
-def test_adhoc_search_endpoint_invalid(client: TestClient) -> None:
-    """A request lacking both release and track must be rejected by request-body validation (422)."""
-    resp = client.post("/api/adhoc_search", json={"search": {"artist": "Fake Artist"}})
+@pytest.mark.parametrize(
+    "search",
+    [
+        pytest.param({"artist": "Fake Artist"}, id="neither-release-nor-track"),
+        pytest.param({"artist": "", "release": "Pulp Fiction", "release_type": 3}, id="empty-artist"),
+        pytest.param({"release": "Pulp Fiction"}, id="no-artist-no-release-type"),
+        pytest.param({"track": "Misirlou", "release_type": 3}, id="track-without-artist"),
+    ],
+)
+def test_adhoc_search_endpoint_invalid(client: TestClient, search: dict) -> None:
+    """Request-body validation rejects (422) a search the `AdhocSearch` rules don't allow."""
+    with patch("plastered.api.routes.api_routes.schedule_adhoc_search") as mock_schedule:
+        resp = client.post("/api/adhoc_search", json={"search": search})
     assert resp.status_code == 422
+    mock_schedule.assert_not_called()
 
 
 @pytest.mark.parametrize("record_found", [True, False])

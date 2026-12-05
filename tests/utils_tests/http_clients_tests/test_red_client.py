@@ -158,6 +158,45 @@ def test_get_artist_release_groups_artist_not_found(valid_app_settings: AppSetti
         assert test_client.get_artist_release_groups(artist_name="No Such Artist") == []
 
 
+@pytest.mark.parametrize(
+    "release_type, expected_params",
+    [
+        (
+            RedReleaseType.SOUNDTRACK,
+            "groupname=Pulp+Fiction%3A+Music+From+the+Motion+Picture&group_results=1&releasetype=3",
+        ),
+        (None, "groupname=Pulp+Fiction%3A+Music+From+the+Motion+Picture&group_results=1"),
+    ],
+)
+def test_browse_release_groups_request_params(
+    valid_app_settings: AppSettings, release_type: RedReleaseType | None, expected_params: str
+) -> None:
+    with patch.object(RedAPIClient, "request_api", return_value={"results": []}) as mock_request_api:
+        test_client = RedAPIClient(app_settings=valid_app_settings)
+        actual = test_client.browse_release_groups(
+            group_name="Pulp Fiction: Music From the Motion Picture", release_type=release_type
+        )
+    assert actual == []
+    mock_request_api.assert_called_once_with(action="browse", params=expected_params)
+
+
+def test_browse_release_groups(valid_app_settings: AppSettings) -> None:
+    """Grouped music results are parsed; the non-music (e-book) result carries no `torrents` list and is dropped."""
+    test_client = RedAPIClient(app_settings=valid_app_settings)
+    test_client._throttle = Mock(name="_throttle", return_value=None)
+    actual = test_client.browse_release_groups(group_name="Pulp Fiction", release_type=RedReleaseType.SOUNDTRACK)
+    assert [entry.group_id for entry in actual] == [72061, 72062]
+    assert all(entry.release_type == RedReleaseType.SOUNDTRACK for entry in actual)
+
+
+def test_browse_release_groups_failure_payload_raises(valid_app_settings: AppSettings) -> None:
+    """Unlike the artist lookup, a RED failure payload is an error for a title search, not an empty result."""
+    with patch.object(RedAPIClient, "request_api", side_effect=KeyError("response")):
+        test_client = RedAPIClient(app_settings=valid_app_settings)
+        with pytest.raises(KeyError):
+            test_client.browse_release_groups(group_name="Pulp Fiction", release_type=None)
+
+
 @pytest.mark.override_global_httpx_mock
 def test_request_api_missing_response_key_raises(httpx2_mock, valid_app_settings: AppSettings) -> None:
     httpx2_mock.route().respond(json={"status": "failure", "error": "failure"})

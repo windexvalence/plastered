@@ -402,6 +402,18 @@ def test_pre_search_rule_skip_prior_snatch_uses_resolved_release_name(valid_app_
     )
 
 
+def test_pre_search_rule_skip_prior_snatch_without_artist(valid_app_settings: AppSettings) -> None:
+    """An artist-less search skips the name-based check; its snatch is deduped by torrent ID after the RED match."""
+    si = SearchItem(initial_info=AdhocSearch(release="Pulp Fiction", release_type=RedReleaseType.SOUNDTRACK))
+    search_state = SearchState(app_settings=valid_app_settings)
+    search_state._red_user_details = MagicMock()
+    search_state._red_user_details.has_snatched_release.return_value = True
+    search_state._skip_prior_snatches = True
+    assert search_state._pre_mbid_reso_rule_not_previously_snatched(si=si) is None
+    assert search_state._previously_snatched_release(si=si, release_name="Pulp Fiction") is False
+    search_state._red_user_details.has_snatched_release.assert_not_called()
+
+
 def test_pre_search_rule_skip_prior_snatch_user_details_not_initialized(valid_app_settings: AppSettings) -> None:
     si = SearchItem(initial_info=LFMRec("a", "e", rt.ALBUM))
     search_state = SearchState(app_settings=valid_app_settings)
@@ -1352,6 +1364,81 @@ class TestMatchAlbumRelease:
         assert actual.torrent_entry is None
         assert si.trace[0].outcome == SearchStepOutcome.WARNING
         assert si.trace[0].detail == 'no release group titled like "Some Album"'
+
+    @staticmethod
+    def _soundtrack(group_id: int, name: str, year: int, te: TorrentEntry) -> ReleaseEntry:
+        return ReleaseEntry(
+            group_id=group_id,
+            group_name=name,
+            release_type=RedReleaseType.SOUNDTRACK,
+            group_year=year,
+            torrent_entries=[te],
+        )
+
+    @staticmethod
+    def _artistless_si(release_year: int | None = None) -> SearchItem:
+        return SearchItem(
+            initial_info=AdhocSearch(
+                release="Halloween", release_type=RedReleaseType.SOUNDTRACK, release_year=release_year
+            )
+        )
+
+    def test_artistless_tie_for_the_best_match_is_ambiguous(self, state: SearchState) -> None:
+        """Two same-titled soundtracks of unrelated films: without an artist neither may be picked by format."""
+        entries = [
+            self._soundtrack(1, "Halloween", 1978, _make_te("MP3", "320", "WEB", 0.2, tid=11)),
+            self._soundtrack(2, "Halloween", 2018, _make_te("FLAC", "24bit Lossless", "WEB", 0.5, tid=22)),
+        ]
+        si = self._artistless_si()
+        actual = state.match_album_release(si=si, release_entries=entries)
+        assert actual.torrent_entry is None and actual.above_max_size_found is False
+        assert si.trace == [
+            TraceStep(
+                stage=SearchStage.RED_MATCH,
+                outcome=SearchStepOutcome.WARNING,
+                detail=(
+                    '2 release groups titled like "Halloween"; 2 of them tie for the best match, so none was picked '
+                    "without an artist — add a release year, record label, catalogue number or MusicBrainz release "
+                    "ID to single one out"
+                ),
+            )
+        ]
+
+    def test_artistless_year_breaks_the_tie(self, state: SearchState) -> None:
+        entries = [
+            self._soundtrack(1, "Halloween", 1978, _make_te("FLAC", "24bit Lossless", "WEB", 0.2, tid=11)),
+            self._soundtrack(2, "Halloween", 2018, _make_te("FLAC", "24bit Lossless", "WEB", 0.5, tid=22)),
+        ]
+        actual = state.match_album_release(si=self._artistless_si(release_year=1978), release_entries=entries)
+        assert actual.torrent_entry is not None and actual.torrent_entry.torrent_id == 11
+
+    @pytest.mark.parametrize("with_artist, expected_tid", [(True, 22), (False, None)])
+    def test_only_an_artistless_search_is_limited_to_the_best_ranked_group(
+        self, state: SearchState, with_artist: bool, expected_tid: int | None
+    ) -> None:
+        """
+        A lower-ranked word-subset title ("Halloween II") with a better format wins for a search with an artist
+        (format preferences outrank candidate rank), but never for an artist-less one.
+        """
+        entries = [
+            self._soundtrack(1, "Halloween", 1978, _make_te("MP3", "320", "WEB", 0.2, tid=11)),
+            self._soundtrack(2, "Halloween II", 1981, _make_te("FLAC", "24bit Lossless", "WEB", 0.5, tid=22)),
+        ]
+        si = (
+            SearchItem(
+                initial_info=AdhocSearch(
+                    artist="John Carpenter", release="Halloween", release_type=RedReleaseType.SOUNDTRACK
+                )
+            )
+            if with_artist
+            else self._artistless_si()
+        )
+        actual = state.match_album_release(si=si, release_entries=entries)
+        assert (actual.torrent_entry.torrent_id if actual.torrent_entry else None) == expected_tid
+        if not with_artist:
+            assert si.trace[0].detail == (
+                '2 release groups titled like "Halloween"; no torrent matched the format preferences'
+            )
 
     def test_describe_torrent_match_without_a_group(self, state: SearchState) -> None:
         te = _make_te("FLAC", "24bit Lossless", "WEB", 0.5, tid=11)

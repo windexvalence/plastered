@@ -35,6 +35,11 @@ class RedReleaseType(IntEnum):
 TRACK_ORIGIN_RELEASE_TYPES: Final[frozenset[RedReleaseType]] = frozenset(
     {RedReleaseType.ALBUM, RedReleaseType.EP, RedReleaseType.SINGLE, RedReleaseType.SOUNDTRACK}
 )
+# Artist-page sections RED lists alongside real release types: they name a role relative to an artist, so a release
+# group never carries one outside an artist listing.
+ARTIST_ROLE_RELEASE_TYPES: Final[frozenset[RedReleaseType]] = frozenset(
+    {RedReleaseType.PRODUCED_BY, RedReleaseType.COMPOSITION, RedReleaseType.REMIXED_BY, RedReleaseType.GUEST_APPEARANCE}
+)
 # MB secondary types RED files under a type of their own (a "Compilation" album is a RED Compilation, not an Album).
 RED_RELEASE_TYPE_BY_MB_SECONDARY_TYPE: Final[dict[str, RedReleaseType]] = {
     "compilation": RedReleaseType.COMPILATION,

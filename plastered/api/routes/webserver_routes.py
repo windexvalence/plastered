@@ -124,7 +124,7 @@ async def adhoc_search_submit(
     background_tasks: BackgroundTasks,
     request: Request,
     release_searcher: ReleaseSearcherDep,
-    artist: Annotated[str, Form()],
+    artist: Annotated[str | None, Form()] = None,
     release: Annotated[str | None, Form()] = None,
     track: Annotated[str | None, Form()] = None,
     mbid: Annotated[str | None, Form()] = None,
@@ -135,18 +135,27 @@ async def adhoc_search_submit(
     max_size_gb: Annotated[str | None, Form()] = None,
     snatch: Annotated[bool, Form()] = False,
 ) -> HTMLResponse:
-    adhoc_request = build_adhoc_request_from_form(
-        artist=artist,
-        release=release,
-        track=track,
-        mbid=mbid,
-        release_type=release_type,
-        release_year=release_year,
-        record_label=record_label,
-        catalog_number=catalog_number,
-        snatch=snatch,
-        max_size_gb=max_size_gb,
-    )
+    try:
+        adhoc_request = build_adhoc_request_from_form(
+            artist=artist,
+            release=release,
+            track=track,
+            mbid=mbid,
+            release_type=release_type,
+            release_year=release_year,
+            record_label=record_label,
+            catalog_number=catalog_number,
+            snatch=snatch,
+            max_size_gb=max_size_gb,
+        )
+    except HTTPException as ex:
+        # The page's before-swap handler swaps this 422 into #adhoc-result, so the user sees why nothing ran.
+        return TEMPLATES.TemplateResponse(
+            request=request,
+            name="fragments/adhoc_form_error_fragment.html",
+            context={"detail": ex.detail},
+            status_code=ex.status_code,
+        )
     search_id = schedule_adhoc_search(
         session=session, background_tasks=background_tasks, release_searcher=release_searcher, req=adhoc_request
     )
@@ -195,9 +204,20 @@ async def adhoc_retry_submit(
     release_searcher: ReleaseSearcherDep,
     search_id: Annotated[int, Form()],
 ) -> HTMLResponse:
-    new_search_id = retry_adhoc_search(
-        session=session, background_tasks=background_tasks, release_searcher=release_searcher, search_id=search_id
-    )
+    try:
+        new_search_id = retry_adhoc_search(
+            session=session, background_tasks=background_tasks, release_searcher=release_searcher, search_id=search_id
+        )
+    except HTTPException as ex:
+        if ex.status_code != status.HTTP_422_UNPROCESSABLE_CONTENT:
+            raise
+        # The retry container's before-swap handler swaps this 422 in, so the user sees why nothing ran.
+        return TEMPLATES.TemplateResponse(
+            request=request,
+            name="fragments/adhoc_form_error_fragment.html",
+            context={"detail": ex.detail},
+            status_code=ex.status_code,
+        )
     return TEMPLATES.TemplateResponse(
         request=request,
         name="fragments/adhoc_retry_fragment.html",
