@@ -3,10 +3,14 @@ Models for the ad-hoc ("manual") release search flow.
 
 An ad-hoc search is any release search that does NOT originate from the LFM scraper. It is submitted directly by a
 client (the web UI or a REST client) and, unlike an `LFMRec`, is not required to carry any Last.fm-specific data. The
-only required fields are the `artist` plus exactly one of `release` (album name) or `track` name. Every other field
+only required fields are the `artist` plus at least one of `release` (album name) or `track` name. Every other field
 (MBID, catalog number, record label, release year, release type) is optional and, when present, is used to refine the
-client-side matching of the artist's RED release groups. A track search only ever matches album / EP / single /
-soundtrack release groups (`TRACK_ORIGIN_RELEASE_TYPES`), so its release type, when given, MUST be one of those.
+client-side matching of the RED release groups. A track search only ever matches album / EP / single / soundtrack
+release groups (`TRACK_ORIGIN_RELEASE_TYPES`), so its release type, when given, MUST be one of those.
+
+An album search MAY omit the `artist` (e.g. a multi-artist soundtrack or compilation) when it sets a `release_type`:
+its RED release groups then come from a title search (the browse endpoint's `groupname` param, filtered by that
+release type) rather than from the artist's listing.
 
 `AdhocSearch` implements the same read interface that the `ReleaseSearcher` processor chain expects from a search's
 `initial_info` (see `plastered.models.search_item.SearchItem`), so the existing album/track processor chains work for
@@ -20,7 +24,7 @@ from urllib.parse import quote_plus
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from plastered.models.types import TRACK_ORIGIN_RELEASE_TYPES, EntityType, RedReleaseType
+from plastered.models.types import ARTIST_ROLE_RELEASE_TYPES, TRACK_ORIGIN_RELEASE_TYPES, EntityType, RedReleaseType
 from plastered.utils.constants import (
     RED_PARAM_CATALOG_NUMBER,
     RED_PARAM_RECORD_LABEL,
@@ -39,11 +43,19 @@ class AdhocSearch(BaseModel):
 
     `release` (album name) and `track` are mutually informative: when a `release` is provided the search is treated as
     an album search keyed on that release; otherwise (only a `track` is provided) it is treated as a track search and
-    the originating release is resolved via the LFM / MusicBrainz APIs, exactly as for an LFM track rec.
+    the originating release is resolved via the LFM / MusicBrainz APIs, exactly as for an LFM track rec. The `artist`
+    MAY be omitted only by an album search that sets a `release_type`.
     """
 
     model_config = ConfigDict(extra="forbid")
-    artist: str = Field(min_length=1)
+    artist: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "The release's artist. MAY be omitted only for an album search ('release') that sets a 'release_type', "
+            "e.g. a multi-artist soundtrack or compilation; a track search MUST name the artist."
+        ),
+    )
     release: str | None = Field(default=None)
     track: str | None = Field(default=None)
     mbid: str | None = Field(default=None)
@@ -74,6 +86,23 @@ class AdhocSearch(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _require_artist_unless_typed_album(self) -> Self:
+        if self.artist is not None:
+            return self
+        if self.entity_type == EntityType.TRACK:
+            raise ValueError("A track search requires an 'artist'.")
+        if self.release_type is None:
+            raise ValueError(
+                "An album search without an 'artist' requires a 'release_type' (e.g. soundtrack or compilation)."
+            )
+        if self.release_type in ARTIST_ROLE_RELEASE_TYPES:
+            raise ValueError(
+                f"'{self.release_type.name}' names a role relative to an artist; an album search without an "
+                "'artist' cannot use it as its release type."
+            )
+        return self
+
     @property
     def entity_type(self) -> EntityType:
         """An ad-hoc search with a `release` is an album search; otherwise it is a track search."""
@@ -87,6 +116,8 @@ class AdhocSearch(BaseModel):
 
     @property
     def encoded_artist_str(self) -> str:
+        if self.artist is None:
+            raise ValueError("Cannot get the artist of an ad-hoc search without one.")
         return quote_plus(self.artist)
 
     @property
@@ -94,12 +125,15 @@ class AdhocSearch(BaseModel):
         return quote_plus(self._entity)
 
     @property
-    def lfm_entity_url(self) -> str:
+    def lfm_entity_url(self) -> str | None:
+        """The Last.fm page of the release / track; `None` without an artist."""
+        if self.artist is None:
+            return None
         if self.entity_type == EntityType.ALBUM:
             return f"https://www.last.fm/music/{self.encoded_artist_str}/{self.encoded_entity_str}"
         return f"https://www.last.fm/music/{self.encoded_artist_str}/_/{self.encoded_entity_str}"
 
-    def get_human_readable_artist_str(self) -> str:
+    def get_human_readable_artist_str(self) -> str | None:
         return self.artist
 
     def get_human_readable_entity_str(self) -> str:

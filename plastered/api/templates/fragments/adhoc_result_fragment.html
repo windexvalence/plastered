@@ -23,7 +23,7 @@
         <progress></progress>
     {% else %}
         {% set record = result.searchrecord %}
-        <h3>Result for "{{ record.entity }}" by {{ record.artist }}</h3>
+        <h3>Result for "{{ record.entity }}"{% if record.artist %} by {{ record.artist }}{% endif %}</h3>
 
         {% if result.grabbed %}
             <p><strong>✅ Downloaded the matched release.</strong></p>

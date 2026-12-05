@@ -3,6 +3,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 from fastapi.templating import Jinja2Templates
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
 import pytest
 from sqlmodel import Session, select
 
@@ -117,6 +118,8 @@ def test_adhoc_search_page(client: TestClient) -> None:
     [
         {"artist": "Fake Artist", "release": "Fake Album"},
         {"artist": "Fake Artist", "track": "Fake Track", "snatch": "true"},
+        {"artist": "", "release": "Pulp Fiction", "release_type": "3"},
+        {"release": "Pulp Fiction", "release_type": "3"},
     ],
 )
 def test_adhoc_search_submit(client: TestClient, form_data: dict[str, str]) -> None:
@@ -130,10 +133,29 @@ def test_adhoc_search_submit(client: TestClient, form_data: dict[str, str]) -> N
         mock_template_response_constructor.assert_called_once()
 
 
-def test_adhoc_search_submit_invalid(client: TestClient) -> None:
-    """Submitting a form with neither release nor track is rejected (422)."""
-    resp = client.post("/adhoc_search", data={"artist": "Fake Artist"})
+@pytest.mark.parametrize(
+    "form_data, expected_detail",
+    [
+        ({"artist": "Fake Artist"}, "requires at least one of &#39;release&#39; (album name) or &#39;track&#39;"),
+        ({"artist": " ", "release": "Pulp Fiction"}, "requires a &#39;release_type&#39;"),
+    ],
+)
+def test_adhoc_search_submit_invalid(client: TestClient, form_data: dict[str, str], expected_detail: str) -> None:
+    """A rejected form renders the error fragment (422), which the page's before-swap handler swaps in."""
+    with patch("plastered.api.routes.webserver_routes.schedule_adhoc_search") as mock_schedule:
+        resp = client.post("/adhoc_search", data=form_data)
     assert resp.status_code == 422
+    assert resp.headers["content-type"] == _EXPECTED_HTML_CONTENT_TYPE
+    assert "Search not submitted:" in resp.text
+    assert expected_detail in resp.text
+    mock_schedule.assert_not_called()
+
+
+def test_adhoc_search_page_swaps_in_rejections(client: TestClient) -> None:
+    """The artist is optional in the form, and a 422 response is swapped into the result area rather than dropped."""
+    text = client.get("/adhoc").text
+    assert '<input type="text" id="artist" name="artist">' in text
+    assert "event.detail.xhr.status === 422" in text
 
 
 def test_adhoc_result_fragment_missing(client: TestClient) -> None:
@@ -142,13 +164,15 @@ def test_adhoc_result_fragment_missing(client: TestClient) -> None:
         assert resp.status_code == 404
 
 
-def _adhoc_result(status: Status, is_manual: bool = True, **status_rows: object) -> AdhocSearchResult:
+def _adhoc_result(
+    status: Status, is_manual: bool = True, artist: str = "Fake Artist", **status_rows: object
+) -> AdhocSearchResult:
     record = SearchRecord(
         id=69,
         submit_timestamp=1759680000,
         is_manual=is_manual,
         entity_type=EntityType.ALBUM,
-        artist="Fake Artist",
+        artist=artist,
         entity="Fake Album",
         status=status,
     )
@@ -304,6 +328,19 @@ def test_adhoc_result_fragment_in_progress_shows_the_trace_so_far(client: TestCl
     assert "RED lists 3 release groups for artist" in text
 
 
+def test_artistless_search_renders_without_an_artist(client: TestClient) -> None:
+    """An artist-less search's heading names only the release, in the result fragment and in the trace modal."""
+    result = _adhoc_result(
+        Status.SKIPPED, artist="", skipped=Skipped(s_result_id=69, skip_reason=SkipReason.NO_MATCH_FOUND)
+    )
+    with patch("plastered.api.routes.webserver_routes.adhoc_result_action", return_value=result):
+        fragment_text = client.get("/adhoc_result?search_id=69").text
+        modal_text = client.get("/search_trace_modal?search_id=69").text
+    assert '<h3>Result for "Fake Album"</h3>' in fragment_text
+    assert '<h3>Search trace for "Fake Album"</h3>' in modal_text
+    assert " by " not in fragment_text + modal_text
+
+
 def test_search_trace_modal_fragment_renders_the_trace(client: TestClient) -> None:
     """The run-history trace modal renders the search's trace with a working underlay (outside) click + Close button."""
     result = _adhoc_result(
@@ -441,6 +478,19 @@ def test_adhoc_retry_submit_end_to_end(client: TestClient) -> None:
 def test_adhoc_retry_submit_missing(client: TestClient) -> None:
     resp = client.post("/adhoc_retry", data={"search_id": "999999"})
     assert resp.status_code == 404
+
+
+def test_adhoc_retry_submit_unrebuildable_renders_the_error(client: TestClient) -> None:
+    """A search that cannot be retried renders the error fragment (422), which its container swaps in."""
+    detail = "Ad-hoc search id=69 cannot be retried: An album search without an 'artist' requires a 'release_type'"
+    with patch(
+        "plastered.api.routes.webserver_routes.retry_adhoc_search",
+        side_effect=HTTPException(status_code=422, detail=detail),
+    ):
+        resp = client.post("/adhoc_retry", data={"search_id": "69"})
+    assert resp.status_code == 422
+    assert "Search not submitted:" in resp.text
+    assert "cannot be retried" in resp.text
 
 
 def test_lfm_scraper_page(client: TestClient) -> None:
@@ -696,6 +746,24 @@ def test_run_history_list_fragment_renders_accordion(client: TestClient) -> None
     assert "Next →" in text  # page 1 of 2 -> Next control present
 
 
+def test_run_history_list_fragment_renders_an_artistless_search(client: TestClient) -> None:
+    rec = SearchRecord(
+        id=1,
+        submit_timestamp=1759680000,
+        is_manual=True,
+        entity_type=EntityType.ALBUM,
+        artist="",
+        entity="Pulp Fiction",
+        status=Status.MATCHED,
+    )
+    rows = [RunHistoryRow(kind="adhoc", sort_timestamp=rec.submit_timestamp, adhoc=RunHistoryItem(searchrecord=rec))]
+    page = _run_history_page(rows, page=1, page_size=1, total_count=1, total_pages=1)
+    with patch("plastered.api.routes.webserver_routes.run_history_page_action", return_value=page):
+        text = client.get("/run_history_list").text
+    assert "Artist: <strong>—</strong>" in text
+    assert "<tr><td>Artist</td><td>—</td></tr>" in text
+
+
 def test_run_history_list_fragment_renders_scraper_run_row(client: TestClient) -> None:
     """A scraper run renders as a distinctly-styled accordion row that nests the recs it pulled."""
     scraper_run = ScraperRun(
@@ -790,6 +858,7 @@ def test_run_history_list_fragment_offers_retry_for_no_match_skips(client: TestC
     assert """hx-vals='{"search_id": 7}'""" in text
     assert 'hx-target="#adhoc-retry-7"' in text
     assert 'id="adhoc-retry-7"' in text  # the inline container the retried search's result renders into
+    assert "event.detail.xhr.status === 422" in text  # ...which also swaps in a 422 error fragment
     assert "adhoc-retry-8" not in text
 
 

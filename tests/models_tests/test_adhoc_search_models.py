@@ -20,7 +20,57 @@ class TestAdhocSearch:
 
     def test_requires_non_empty_artist(self) -> None:
         with pytest.raises(ValidationError):
-            AdhocSearch(artist="", release="bar")
+            AdhocSearch(artist="", release="bar", release_type=RedReleaseType.SOUNDTRACK)
+
+    @pytest.mark.parametrize(
+        "release_type", [RedReleaseType.SOUNDTRACK, RedReleaseType.COMPILATION, RedReleaseType.ALBUM]
+    )
+    def test_album_search_without_artist_accepts_a_release_type(self, release_type: RedReleaseType) -> None:
+        adhoc = AdhocSearch(release="Pulp Fiction", release_type=release_type)
+        assert adhoc.artist is None
+        assert adhoc.get_human_readable_artist_str() is None
+        assert adhoc.entity_type == EntityType.ALBUM
+
+    @pytest.mark.parametrize(
+        "kwargs, expected_message",
+        [
+            pytest.param({"release": "Pulp Fiction"}, "requires a 'release_type'", id="album-no-release-type"),
+            pytest.param({"track": "Misirlou"}, "A track search requires an 'artist'", id="track"),
+            pytest.param(
+                {"track": "Misirlou", "release_type": RedReleaseType.SOUNDTRACK},
+                "A track search requires an 'artist'",
+                id="track-with-release-type",
+            ),
+            *[
+                pytest.param(
+                    {"release": "Pulp Fiction", "release_type": release_type},
+                    f"'{release_type.name}' names a role relative to an artist",
+                    id=f"artist-role-{release_type.name}",
+                )
+                for release_type in (
+                    RedReleaseType.PRODUCED_BY,
+                    RedReleaseType.COMPOSITION,
+                    RedReleaseType.REMIXED_BY,
+                    RedReleaseType.GUEST_APPEARANCE,
+                )
+            ],
+        ],
+    )
+    def test_search_without_artist_rejected(self, kwargs: dict, expected_message: str) -> None:
+        with pytest.raises(ValidationError, match=re.escape(expected_message)):
+            AdhocSearch(**kwargs)
+
+    def test_artist_role_release_type_accepted_with_artist(self) -> None:
+        adhoc = AdhocSearch(artist="Fake Artist", release="x", release_type=RedReleaseType.GUEST_APPEARANCE)
+        assert adhoc.release_type == RedReleaseType.GUEST_APPEARANCE
+
+    def test_encoded_artist_str_without_artist_raises(self) -> None:
+        adhoc = AdhocSearch(release="Pulp Fiction", release_type=RedReleaseType.SOUNDTRACK)
+        with pytest.raises(ValueError, match="Cannot get the artist of an ad-hoc search without one."):
+            _ = adhoc.encoded_artist_str
+
+    def test_lfm_entity_url_without_artist_is_none(self) -> None:
+        assert AdhocSearch(release="Pulp Fiction", release_type=RedReleaseType.SOUNDTRACK).lfm_entity_url is None
 
     @pytest.mark.parametrize(
         "release_type", [RedReleaseType.COMPILATION, RedReleaseType.LIVE_ALBUM, RedReleaseType.UNKNOWN]

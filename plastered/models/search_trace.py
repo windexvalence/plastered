@@ -33,6 +33,7 @@ class SearchStage(StrEnum):
     MB_RELEASE = "mb_release"
     REQUIRED_FIELDS = "required_fields"
     RED_ARTIST = "red_artist"
+    RED_BROWSE = "red_browse"
     RED_MATCH = "red_match"
 
     @property
@@ -49,6 +50,7 @@ _STAGE_DISPLAY_NAMES: Final[dict[SearchStage, str]] = {
     SearchStage.MB_RELEASE: "MusicBrainz release lookup",
     SearchStage.REQUIRED_FIELDS: "Required search fields",
     SearchStage.RED_ARTIST: "RED artist lookup",
+    SearchStage.RED_BROWSE: "RED title search",
     SearchStage.RED_MATCH: "RED release matching",
 }
 

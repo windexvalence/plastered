@@ -218,3 +218,13 @@ The chains are defined on `SearchItemProcessorChain` in
 
 Both chains create the `SearchRecord` first (via `AttachSearchIdModifier`) so that any filter which later
 drops the item has a `search_id` to attach the `SKIPPED`/`FAILED` status row to.
+
+An ad-hoc album search MAY omit the artist when it sets a release type (e.g. a multi-artist soundtrack or
+compilation). It runs the same album chain with three differences: `PreMBIDResolutionFilter` skips the name-based
+prior-snatch check (the torrent-ID check after the match still applies), `AttemptResolveMBReleaseModifier` only looks
+up a user-supplied MBID (a title-only MusicBrainz release search is too ambiguous to trust), and
+`SearchRedReleaseByPrefsModifier` gets its candidate groups from RED's title search
+(`RedAPIClient.browse_release_groups`: the `browse` endpoint's `groupname` param, filtered by the release type) instead
+of the artist's listing. The client-side matching is unchanged, except that `SearchState.match_album_release` only
+lets the single best-ranked candidate group match: same-titled groups may be unrelated releases, and a tie for the
+best rank is ambiguous and matches nothing (a year, label, catalogue number or MBID breaks it).

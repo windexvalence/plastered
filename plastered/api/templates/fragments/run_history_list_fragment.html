@@ -14,7 +14,7 @@
                 <details data-persist-key="adhoc-{{ rec.id }}">
                     <summary>
                         {{ rec.submit_timestamp | format_timestamp }} &nbsp;·&nbsp;
-                        Artist: <strong>{{ rec.artist }}</strong> &nbsp;·&nbsp;
+                        Artist: <strong>{{ rec.artist or "—" }}</strong> &nbsp;·&nbsp;
                         Entity: <strong>{{ rec.entity }}</strong> &nbsp;·&nbsp;
                         Status: <strong>{{ rec.status | status_label }}</strong>
                     </summary>
@@ -23,7 +23,7 @@
                         <tr><th>Field</th><th>Value</th></tr>
                         <tr><td>Search type</td><td>Ad-hoc</td></tr>
                         <tr><td>Entity type</td><td>{{ rec.entity_type }}</td></tr>
-                        <tr><td>Artist</td><td>{{ rec.artist }}</td></tr>
+                        <tr><td>Artist</td><td>{{ rec.artist or "—" }}</td></tr>
                         <tr><td>Entity</td><td>{{ rec.entity }}</td></tr>
                         <tr><td>Submitted</td><td>{{ rec.submit_timestamp | format_timestamp }}</td></tr>
                         <tr><td>Status</td><td>{{ rec.status | status_label }}</td></tr>
@@ -68,7 +68,7 @@
                                 </button>
                             {% endif %}
                         </p>
-                        {% if row.adhoc.is_retryable %}<div id="adhoc-retry-{{ rec.id }}"></div>{% endif %}
+                        {% if row.adhoc.is_retryable %}<div id="adhoc-retry-{{ rec.id }}" hx-on::before-swap="if (event.detail.xhr.status === 422) { event.detail.shouldSwap = true; event.detail.isError = false; }"></div>{% endif %}
                     {% else %}
                         <p><em>In progress…</em></p>
                     {% endif %}

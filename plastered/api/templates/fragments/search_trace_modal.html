@@ -8,7 +8,7 @@
 <div id="modal">
     <div class="modal-underlay" hx-on:click="this.closest('#modal').remove()"></div>
     <div class="modal-content modal-wide">
-        <h3>Search trace for "{{ record.entity }}" by {{ record.artist }}</h3>
+        <h3>Search trace for "{{ record.entity }}"{% if record.artist %} by {{ record.artist }}{% endif %}</h3>
         <p><small>
             {{ "Ad-hoc search" if record.is_manual else "Scraper recommendation" }} &nbsp;·&nbsp;
             {{ record.entity_type }} &nbsp;·&nbsp;

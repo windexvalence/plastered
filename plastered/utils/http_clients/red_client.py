@@ -15,6 +15,7 @@ from plastered.utils.http_clients.base_client import ThrottledAPIBaseClient
 
 if TYPE_CHECKING:
     from plastered.config.app_settings import AppSettings
+    from plastered.models import RedReleaseType
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -92,6 +93,24 @@ class RedAPIClient(ThrottledAPIBaseClient):
         return [
             ReleaseEntry.from_artist_torrent_group_json_blob(json_blob=blob)
             for blob in raw_artist_resp.get("torrentgroup", [])
+        ]
+
+    def browse_release_groups(self, group_name: str, release_type: RedReleaseType | None) -> list[ReleaseEntry]:
+        """
+        Searches RED's release groups by title via the `ajax.php?action=browse` endpoint's `groupname` param (which
+        requires every word of the title), narrowed to `release_type` when given. Backs ad-hoc album searches without
+        an artist. Only the first result page is fetched, and non-music results (which carry no `torrents` list) are
+        dropped. Matching the wanted release against these groups still happens client-side, as for an artist's
+        listing (see `SearchState.get_candidate_release_groups`).
+        """
+        params = f"groupname={quote_plus(group_name)}&group_results=1"
+        if release_type is not None:
+            params += f"&releasetype={release_type.value}"
+        raw_browse_resp = self.request_api(action="browse", params=params)
+        return [
+            ReleaseEntry.from_browse_group_json_blob(json_blob=blob)
+            for blob in raw_browse_resp.get("results", [])
+            if isinstance(blob.get("torrents"), list)
         ]
 
     def get_red_user_details(self) -> RedUserDetails:

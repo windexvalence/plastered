@@ -70,8 +70,8 @@ class SearchItem:
             self._search_kwargs = OrderedDict(self._user_search_kwargs)
 
     @property
-    def artist_name(self) -> str:
-        """Returns the human-readable artist name."""
+    def artist_name(self) -> str | None:
+        """Returns the human-readable artist name; `None` for an ad-hoc album search without an artist."""
         return self.initial_info.get_human_readable_artist_str()
 
     @property

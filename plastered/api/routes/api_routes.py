@@ -80,7 +80,8 @@ async def adhoc_search_endpoint(
 ) -> AdhocSearchSubmittedResponse:
     """
     Accepts an ad-hoc release search request (artist + one of release/track, all other fields optional, plus optional
-    per-request config overrides), kicks the search off in the background, and returns the new search id. Poll
+    per-request config overrides), kicks the search off in the background, and returns the new search id. An album
+    search MAY omit the artist when it sets a release type (e.g. a multi-artist soundtrack or compilation). Poll
     `/api/adhoc_result?search_id=<id>` for the matched release(s) and any snatch information.
     """
     search_id = schedule_adhoc_search(

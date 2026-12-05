@@ -46,6 +46,7 @@ MOCK_HTML_RESPONSES_DIR_PATH = os.path.join(MOCK_RESOURCES_DIR_PATH, "mock_brows
 INVALID_CONFIGS_DIR_PATH = os.path.join(MOCK_RESOURCES_DIR_PATH, "invalid_configs")
 EXAMPLES_DIR_PATH = os.path.join(PROJECT_ABS_PATH, "examples")
 _RED_MOCK_ARTIST_JSON_FILEPATH = os.path.join(MOCK_JSON_RESPONSES_DIR_PATH, "red_artist_api_response.json")
+_RED_MOCK_BROWSE_JSON_FILEPATH = os.path.join(MOCK_JSON_RESPONSES_DIR_PATH, "red_browse_api_response.json")
 _RED_MOCK_GROUP_JSON_FILEPATH = os.path.join(MOCK_JSON_RESPONSES_DIR_PATH, "mock_red_group_response.json")
 _RED_MOCK_USER_STATS_JSON_FILEPATH = os.path.join(MOCK_JSON_RESPONSES_DIR_PATH, "red_userstats_response.json")
 _RED_MOCK_USER_TORRENTS_SNATCHED_JSON_FILEPATH = os.path.join(
@@ -238,6 +239,11 @@ def mock_red_artist_response() -> dict[str, Any]:
 
 
 @pytest.fixture(scope="session")
+def mock_red_browse_response() -> dict[str, Any]:
+    return load_mock_response_json(json_filepath=_RED_MOCK_BROWSE_JSON_FILEPATH)
+
+
+@pytest.fixture(scope="session")
 def mock_red_group_response() -> dict[str, Any]:
     return load_mock_response_json(json_filepath=_RED_MOCK_GROUP_JSON_FILEPATH)
 
@@ -420,6 +426,7 @@ def expected_red_format_list() -> list[RedFormat]:
 @pytest.fixture(scope="session")
 def red_url_regex_to_mock_json(
     mock_red_artist_response: dict[str, Any],
+    mock_red_browse_response: dict[str, Any],
     mock_red_group_response: dict[str, Any],
     mock_red_user_stats_response: dict[str, Any],
     mock_red_user_torrents_snatched_response: dict[str, Any],
@@ -431,6 +438,7 @@ def red_url_regex_to_mock_json(
     """
     return [
         (r"^https://redacted\.sh/ajax\.php\?action=artist.*$", mock_red_artist_response),
+        (r"^https://redacted\.sh/ajax\.php\?action=browse.*$", mock_red_browse_response),
         (r"^https://redacted\.sh/ajax\.php\?action=torrentgroup.*$", mock_red_group_response),
         (r"^https://redacted\.sh/ajax\.php\?action=community_stats.*$", mock_red_user_stats_response),
         # ?action=user_torrents&type=snatched&...

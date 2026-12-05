@@ -1,0 +1,209 @@
+{
+  "status": "success",
+  "response": {
+    "currentPage": 1,
+    "pages": 1,
+    "results": [
+      {
+        "groupId": 72061,
+        "groupName": "Pulp Fiction: Music From the Motion Picture",
+        "artist": "Various Artists",
+        "cover": "",
+        "tags": [
+          "soundtrack",
+          "rock"
+        ],
+        "bookmarked": false,
+        "vanityHouse": false,
+        "groupYear": 1994,
+        "releaseType": "Soundtrack",
+        "groupTime": "1565000000",
+        "maxSize": 420000000,
+        "totalSnatched": 300,
+        "totalSeeders": 80,
+        "totalLeechers": 0,
+        "torrents": [
+          {
+            "torrentId": 1501001,
+            "editionId": 1,
+            "artists": [
+              {
+                "id": 1,
+                "name": "Various Artists",
+                "aliasid": 1
+              }
+            ],
+            "remastered": true,
+            "remasterYear": 1994,
+            "remasterCatalogueNumber": "MCAD-11103",
+            "remasterTitle": "",
+            "media": "CD",
+            "encoding": "Lossless",
+            "format": "FLAC",
+            "hasLog": true,
+            "logScore": 100,
+            "hasCue": true,
+            "scene": false,
+            "vanityHouse": false,
+            "fileCount": 17,
+            "time": "2019-06-01 10:00:00",
+            "size": 320000000,
+            "snatches": 10,
+            "seeders": 12,
+            "leechers": 0,
+            "isFreeleech": false,
+            "isNeutralLeech": false,
+            "isPersonalFreeleech": false,
+            "canUseToken": true,
+            "trumpable": false,
+            "hasSnatched": false
+          },
+          {
+            "torrentId": 1501002,
+            "editionId": 1,
+            "artists": [
+              {
+                "id": 1,
+                "name": "Various Artists",
+                "aliasid": 1
+              }
+            ],
+            "remastered": true,
+            "remasterYear": 2014,
+            "remasterCatalogueNumber": "B0020&amp;1",
+            "remasterTitle": "",
+            "media": "WEB",
+            "encoding": "24bit Lossless",
+            "format": "FLAC",
+            "hasLog": false,
+            "logScore": 0,
+            "hasCue": false,
+            "scene": false,
+            "vanityHouse": false,
+            "fileCount": 17,
+            "time": "2019-06-01 10:00:00",
+            "size": 410000000,
+            "snatches": 10,
+            "seeders": 45,
+            "leechers": 0,
+            "isFreeleech": false,
+            "isNeutralLeech": false,
+            "isPersonalFreeleech": false,
+            "canUseToken": true,
+            "trumpable": false,
+            "hasSnatched": false
+          },
+          {
+            "torrentId": 1501003,
+            "editionId": 1,
+            "artists": [
+              {
+                "id": 1,
+                "name": "Various Artists",
+                "aliasid": 1
+              }
+            ],
+            "remastered": false,
+            "remasterYear": 0,
+            "remasterCatalogueNumber": "",
+            "remasterTitle": "",
+            "media": "WEB",
+            "encoding": "256",
+            "format": "AAC",
+            "hasLog": false,
+            "logScore": 0,
+            "hasCue": false,
+            "scene": false,
+            "vanityHouse": false,
+            "fileCount": 17,
+            "time": "2019-06-01 10:00:00",
+            "size": 90000000,
+            "snatches": 10,
+            "seeders": 3,
+            "leechers": 0,
+            "isFreeleech": false,
+            "isNeutralLeech": false,
+            "isPersonalFreeleech": false,
+            "canUseToken": true,
+            "trumpable": false,
+            "hasSnatched": false
+          }
+        ]
+      },
+      {
+        "groupId": 72062,
+        "groupName": "Pulp Fiction (Collector&#39;s Edition)",
+        "artist": "Various Artists",
+        "cover": "",
+        "tags": [
+          "soundtrack"
+        ],
+        "bookmarked": false,
+        "vanityHouse": false,
+        "groupYear": 2002,
+        "releaseType": "Soundtrack",
+        "groupTime": "1565000001",
+        "maxSize": 150000000,
+        "totalSnatched": 20,
+        "totalSeeders": 4,
+        "totalLeechers": 0,
+        "torrents": [
+          {
+            "torrentId": 1501004,
+            "editionId": 1,
+            "artists": [
+              {
+                "id": 1,
+                "name": "Various Artists",
+                "aliasid": 1
+              }
+            ],
+            "remastered": false,
+            "remasterYear": 0,
+            "remasterCatalogueNumber": "",
+            "remasterTitle": "",
+            "media": "WEB",
+            "encoding": "V0 (VBR)",
+            "format": "MP3",
+            "hasLog": false,
+            "logScore": 0,
+            "hasCue": false,
+            "scene": false,
+            "vanityHouse": false,
+            "fileCount": 17,
+            "time": "2019-06-01 10:00:00",
+            "size": 150000000,
+            "snatches": 10,
+            "seeders": 4,
+            "leechers": 0,
+            "isFreeleech": false,
+            "isNeutralLeech": false,
+            "isPersonalFreeleech": false,
+            "canUseToken": true,
+            "trumpable": false,
+            "hasSnatched": false
+          }
+        ]
+      },
+      {
+        "groupId": 72063,
+        "groupName": "Pulp Fiction: The Screenplay",
+        "torrentId": 1501005,
+        "category": "E-Books",
+        "tags": [
+          "screenplay"
+        ],
+        "fileCount": 1,
+        "groupTime": "1565000002",
+        "size": 5000000,
+        "snatches": 1,
+        "seeders": 1,
+        "leechers": 0,
+        "isFreeleech": false,
+        "isNeutralLeech": false,
+        "isPersonalFreeleech": false,
+        "canUseToken": true
+      }
+    ]
+  }
+}
