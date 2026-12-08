@@ -9,7 +9,8 @@ dependencies = [
 	"anyio>=4.15.1",
 	"apscheduler>=3.11.3",
 	"beautifulsoup4>=4.15.0",
-	"fastapi[all]>=0.146.0",
+	# >= 0.165.2: older versions misread OpenTelemetry >= 1.46 logging as configured.
+	"fastapi[all]>=0.165.2",
 	"httpx2>=2.14.0",
 	"jinja2-fragments>=1.12.0",
 	"jsonschema>=4.26.0",
