@@ -9,7 +9,8 @@ dependencies = [
 	"anyio>=4.15.1",
 	"apscheduler>=3.11.3",
 	"beautifulsoup4>=4.15.0",
-	"fastapi[all]>=0.146.0",
+	# >= 0.165.2: older versions misread OpenTelemetry >= 1.46 logging as configured.
+	"fastapi[all]>=0.165.2",
 	"httpx2>=2.14.0",
 	"jinja2-fragments>=1.12.0",
 	"jsonschema>=4.26.0",
@@ -21,7 +22,8 @@ dependencies = [
 	"python-multipart>=0.0.32",
 	"PyYAML>=6.0.3",
 	"rich==15.0.0",
-	"soupsieve>=3.0.3",
+	# >= 4.0.0: GHSA-mmhr-3c5m-f64f (descendant-combinator DoS).
+	"soupsieve>=4.0.0",
 	"sqlmodel>=0.0.48",
 	"starlette>=1.9.0",
 	"tenacity>=9.2.1",
