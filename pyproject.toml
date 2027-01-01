@@ -5,30 +5,30 @@ name = "plastered"
 dynamic = ["version"]
 requires-python = ">= 3.14"
 dependencies = [
-	"click>=8.5.0",
-	"anyio>=4.15.1",
-	"apscheduler>=3.11.3",
+	"click>=8.5.1",
+	"anyio>=4.16.0",
+	"apscheduler>=3.11.4",
 	"beautifulsoup4>=4.15.0",
 	# >= 0.165.2: older versions misread OpenTelemetry >= 1.46 logging as configured.
-	"fastapi[all]>=0.165.2",
-	"httpx2>=2.14.0",
+	"fastapi[all]>=0.170.1",
+	"httpx2>=2.18.4",
 	"jinja2-fragments>=1.12.0",
 	"jsonschema>=4.26.0",
-	"patchright>=1.64.1",
-	"pydantic>=2.14.1",
-	"pydantic-settings>=2.16.0",
+	"patchright>=1.64.4",
+	"pydantic>=2.14.4",
+	"pydantic-settings>=2.16.4",
 	"Pygments>=2.21.0",
-	"python-dotenv>=1.2.4",
-	"python-multipart>=0.0.32",
+	"python-dotenv>=1.2.5",
+	"python-multipart>=0.0.37",
 	"PyYAML>=6.0.3",
 	"rich==15.0.0",
 	# >= 4.0.0: GHSA-mmhr-3c5m-f64f (descendant-combinator DoS).
-	"soupsieve>=4.0.0",
-	"sqlmodel>=0.0.48",
-	"starlette>=1.9.0",
+	"soupsieve>=4.1.6",
+	"sqlmodel>=0.0.55",
+	"starlette>=1.11.2",
 	"tenacity>=9.2.1",
 	"tzlocal>=5.4.4",
-	"urllib3>=2.8.0",
+	"urllib3>=2.8.1",
 ]
 
 [dependency-groups]
