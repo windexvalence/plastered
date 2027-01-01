@@ -50,8 +50,8 @@ test = [
 	"pytest-httpx2>=1.0.0",
 	"pytest-mock>=3.17.0",
 	"pytest-socket>=0.8.1",
-	"pytest-xdist>=3.8.0",
-	"ruff>=0.17.3",
+	"pytest-xdist>=3.9.0",
+	"ruff>=0.17.8",
 	"types-pyyaml>=6.0.12.20250516",
 	"jsonref>=1.1.0",
 ]
